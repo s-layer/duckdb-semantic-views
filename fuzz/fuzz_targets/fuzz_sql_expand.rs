@@ -93,9 +93,12 @@ fn scan(sql: &str) -> Option<bool> {
                     i += 1;
                     continue;
                 }
-                // `1$$x$$` is the number 1 then the string 'x', a syntax error
-                // in DuckDB; the crate's scanners read `1$$x$$` as one word.
-                refused |= i > 0 && bytes[i - 1].is_ascii_digit();
+                // A dollar quote right after a number (`1$$x$$`) or right
+                // after another dollar quote (`$$a2$$$$x$$`) is a syntax error
+                // in DuckDB. The crate's scanners read the `$`s before it as
+                // continuing a word (`1$$x$$`, `a2$$$$`), so they disagree
+                // with DuckDB about where its string is.
+                refused |= i > 0 && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'$');
                 let tag = &bytes[i..=j];
                 match bytes[j + 1..].windows(tag.len()).position(|w| w == tag) {
                     Some(at) => i = j + 1 + at + tag.len(),
@@ -168,9 +171,10 @@ fn scan(sql: &str) -> Option<bool> {
 /// expressions on one line, so a trailing `-- note` in `CAST(x -- note AS T)`
 /// would comment out the rest of that line (fuzz_sql_expand, 2026-12-01,
 /// found once the oracle above saw comments). So is one with a dollar quote
-/// right after a number (`$1$$x$$`): `DuckDB` rejects it as a syntax error,
-/// so CREATE's binding does too, and the crate's scanners, which read the
-/// `$$` as continuing a word, never meet it in a stored expression.
+/// right after a number (`$1$$x$$`) or right after another dollar quote
+/// (`$$a2$$$$x$$`): `DuckDB` rejects both as syntax errors, so CREATE's
+/// binding does too, and the crate's scanners, which read the `$`s before the
+/// quote as continuing a word, never meet them in a stored expression.
 fn def_fragments_balanced(def: &SemanticViewDefinition) -> bool {
     let mut frags: Vec<&str> = Vec::new();
     // An inline-query table's query is emitted inside `(...)` in FROM/JOIN.
