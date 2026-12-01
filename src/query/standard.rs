@@ -52,7 +52,7 @@ impl MemberKind {
 #[must_use]
 pub fn members(def: &SemanticViewDefinition) -> Vec<Member> {
     let lower = crate::ident::normalize_ident_part;
-    let table = |t: &Option<String>| t.as_deref().map(lower).unwrap_or_default();
+    let table = |t: &Option<String>| t.as_deref().map_or_default(lower);
     let mut out = Vec::new();
     for d in &def.dimensions {
         out.push(Member {

@@ -504,7 +504,7 @@ fn diamond_root<'d>(
 /// those its qualified column references name.
 fn filter_tables_of(def: &SemanticViewDefinition, filter: Option<&str>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for r in filter.map(scan_references).unwrap_or_default() {
+    for r in filter.map_or_default(scan_references) {
         match resolve(def, &r) {
             resolved @ (Resolved::Fact(_) | Resolved::Dimension(_)) => {
                 if let Some(t) = member_table(def, resolved) {
@@ -821,7 +821,7 @@ pub(super) fn lower_lod_at<'d>(
                     .collect::<Vec<_>>()
                     .join(", "),
                 joined_from(def, home, &key_tables, &down_texts),
-                filter.map(|f| format!("\nWHERE {f}")).unwrap_or_default()
+                filter.map_or_default(|f| format!("\nWHERE {f}"))
             );
             let on = pks
                 .iter()
@@ -847,7 +847,7 @@ pub(super) fn lower_lod_at<'d>(
             (
                 key_sql.clone(),
                 joined_from(def, source, &read, &texts),
-                filter.map(|f| format!("\nWHERE {f}")).unwrap_or_default(),
+                filter.map_or_default(|f| format!("\nWHERE {f}")),
             )
         };
         let name = match lod.origin {

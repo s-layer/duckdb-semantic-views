@@ -131,8 +131,7 @@ fn transform_show(tree: &Tree) -> Result<String, ParseError> {
     if let Some(node) = root.find("SvShowLimit") {
         let token: String = node
             .find("SvShowLimitValue")
-            .map(|v| tree.tokens_in(v).map(|t| t.text.as_str()).collect())
-            .unwrap_or_default();
+            .map_or_default(|v| tree.tokens_in(v).map(|t| t.text.as_str()).collect());
         let n: u64 = token.parse().map_err(|_| ParseError {
             message: format!("LIMIT must be a non-negative integer, got: '{token}'"),
             position: node.offset(),
@@ -253,8 +252,7 @@ fn name_parts(node: &Node) -> Vec<String> {
         .map(|part| {
             part.first_leaf(Kind::Identifier)
                 .or_else(|| part.first_leaf(Kind::Keyword))
-                .map(|leaf| leaf.value.clone())
-                .unwrap_or_default()
+                .map_or_default(|leaf| leaf.value.clone())
         })
         .collect()
 }

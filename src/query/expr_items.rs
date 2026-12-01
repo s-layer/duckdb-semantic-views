@@ -344,8 +344,7 @@ impl<'a> MemberIndex<'a> {
             base: def
                 .tables
                 .first()
-                .map(|t| normalize_ident_part(&t.alias))
-                .unwrap_or_default(),
+                .map_or_default(|t| normalize_ident_part(&t.alias)),
             names: HashSet::new(),
         };
         let members = def

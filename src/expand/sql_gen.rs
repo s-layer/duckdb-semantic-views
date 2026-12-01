@@ -1384,9 +1384,7 @@ fn expand_unhoisted(
     let path_members = if resolved_mets.is_empty() || def.joins.is_empty() {
         None
     } else {
-        let root = crate::graph::RelationshipGraph::from_definition(def)
-            .map(|g| g.root)
-            .unwrap_or_default();
+        let root = crate::graph::RelationshipGraph::from_definition(def).map_or_default(|g| g.root);
         let where_members = resolved_where
             .as_ref()
             .map_or(&[][..], |w| w.members.as_slice());
@@ -1437,8 +1435,7 @@ fn expand_unhoisted(
     if resolved_mets.is_empty() {
         let where_tables: Vec<String> = resolved_where
             .as_ref()
-            .map(|w| w.source_tables.clone())
-            .unwrap_or_default();
+            .map_or_default(|w| w.source_tables.clone());
         let unqualified = resolved_where
             .as_ref()
             .is_some_and(|w| w.members.iter().any(|m| m.table.is_none()));
@@ -1581,8 +1578,7 @@ fn expand_unhoisted(
     // the dimension and metric tables.
     let where_tables: Vec<String> = resolved_where
         .as_ref()
-        .map(|w| w.source_tables.clone())
-        .unwrap_or_default();
+        .map_or_default(|w| w.source_tables.clone());
     // EXP-22: a member the predicate names that declares NO source table is an
     // unqualified expression, exactly like the dimensions all three deciders
     // already refuse to re-anchor — it contributes no entry to `where_tables`,
