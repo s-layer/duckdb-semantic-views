@@ -184,13 +184,16 @@ pub fn read_dollar_tag_len(bytes: &[u8], start: usize) -> Option<usize> {
     if k > 0 && is_ident_byte(bytes[k - 1]) {
         return None;
     }
+    // A tag is empty or a word: a letter, `_` or any byte >= 0x80 (DuckDB,
+    // like PostgreSQL, reads `$é$x$é$` as the string 'x'), then those or
+    // digits. It may not START with a digit ($1 is a parameter, not a tag).
+    let tag_letter = |b: u8| b.is_ascii_alphabetic() || b == b'_' || b >= 0x80;
     let mut j = start + 1;
-    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-        // A tag may not START with a digit ($1 is a parameter, not a tag).
-        if j == start + 1 && bytes[j].is_ascii_digit() {
-            return None;
-        }
+    if j < bytes.len() && tag_letter(bytes[j]) {
         j += 1;
+        while j < bytes.len() && (tag_letter(bytes[j]) || bytes[j].is_ascii_digit()) {
+            j += 1;
+        }
     }
     if j < bytes.len() && bytes[j] == b'$' {
         Some(j - start + 1)
