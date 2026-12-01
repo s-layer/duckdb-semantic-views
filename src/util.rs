@@ -155,9 +155,9 @@ pub fn starts_with_keyword_ci(s: &str, kw: &str) -> bool {
 /// Returns `None` when `start` is out of bounds or `bytes[start]` is not `$`,
 /// so callers may probe any offset without a prior bounds/`$` check. When it
 /// returns `Some(len)`, `bytes[start]` was `$` and `&bytes[start..start + len]`
-/// is the opener (e.g. `$$`, `$yaml$`). The tag body is ASCII alphanumerics and
-/// `_` and may **not** start with a digit — `$1` is a positional parameter, not
-/// a dollar-quote tag — matching `PostgreSQL`/`DuckDB`. The empty tag `$$` is
+/// is the opener (e.g. `$$`, `$yaml$`, `$é$`). The tag body is letters, `_`,
+/// digits and any byte >= 0x80, and may **not** start with a digit — `$1` is a
+/// positional parameter, not a dollar-quote tag — matching `PostgreSQL`/`DuckDB`. The empty tag `$$` is
 /// valid; the returned length includes both `$` delimiters. A `$` that
 /// follows an identifier byte (with only `$`s between) is part of that
 /// identifier and opens nothing.
@@ -184,13 +184,16 @@ pub fn read_dollar_tag_len(bytes: &[u8], start: usize) -> Option<usize> {
     if k > 0 && is_ident_byte(bytes[k - 1]) {
         return None;
     }
+    // A tag is empty or a word: a letter, `_` or any byte >= 0x80 (DuckDB,
+    // like PostgreSQL, reads `$é$x$é$` as the string 'x'), then those or
+    // digits. It may not START with a digit ($1 is a parameter, not a tag).
+    let tag_letter = |b: u8| b.is_ascii_alphabetic() || b == b'_' || b >= 0x80;
     let mut j = start + 1;
-    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-        // A tag may not START with a digit ($1 is a parameter, not a tag).
-        if j == start + 1 && bytes[j].is_ascii_digit() {
-            return None;
-        }
+    if j < bytes.len() && tag_letter(bytes[j]) {
         j += 1;
+        while j < bytes.len() && (tag_letter(bytes[j]) || bytes[j].is_ascii_digit()) {
+            j += 1;
+        }
     }
     if j < bytes.len() && bytes[j] == b'$' {
         Some(j - start + 1)
@@ -700,6 +703,32 @@ mod tests {
         assert_eq!(read_dollar_tag_len(b"$$rest", 0), Some(2));
         assert_eq!(read_dollar_tag_len(b"$yaml$rest", 0), Some(6));
         assert_eq!(read_dollar_tag_len(b"$_t9$x", 0), Some(5));
+    }
+
+    // DuckDB, like PostgreSQL, takes bytes >= 0x80 as tag letters:
+    // `SELECT $é$x$é$` is the string 'x'. Reading only ASCII here left
+    // `$é$--x$é$` as live code, so its `--` was blanked as a comment and
+    // CREATE refused a valid expression with "Unclosed '('".
+    #[test]
+    fn dollar_tag_may_hold_non_ascii_letters() {
+        assert_eq!(
+            read_dollar_tag_len("$é$x$é$".as_bytes(), 0),
+            Some("$é$".len())
+        );
+        assert_eq!(
+            read_dollar_tag_len("$aé1$x$aé1$".as_bytes(), 0),
+            Some("$aé1$".len())
+        );
+    }
+
+    #[test]
+    fn a_comment_marker_inside_a_non_ascii_dollar_tag_is_string_content() {
+        assert_eq!(blank_sql_comments("length($é$--x$é$)"), "length($é$--x$é$)");
+    }
+
+    #[test]
+    fn a_comment_after_a_non_ascii_dollar_quote_is_still_blanked() {
+        assert_eq!(blank_sql_comments("$é$/*$é$ x -- c"), "$é$/*$é$ x     ");
     }
 
     #[test]

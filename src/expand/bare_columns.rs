@@ -199,8 +199,7 @@ impl<'n> Members<'n> {
             metric_spans: m
                 .slot
                 .metric()
-                .map(|i| crate::graph::same_table_metric_ref_spans(def, i))
-                .unwrap_or_default(),
+                .map_or_default(|i| crate::graph::same_table_metric_ref_spans(def, i)),
         }
     }
 

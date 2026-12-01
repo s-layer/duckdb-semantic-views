@@ -1006,11 +1006,7 @@ fn collect_na_dim_source_tables(
 /// pairs the same tables with the metrics, so a table reached across a
 /// fan-out is refused (EXP-9) rather than joined.
 fn na_dim_join_tables(def: &SemanticViewDefinition, dim: &crate::model::Dimension) -> Vec<String> {
-    let base = def
-        .tables
-        .first()
-        .map(|t| t.alias.as_str())
-        .unwrap_or_default();
+    let base = def.tables.first().map_or_default(|t| t.alias.as_str());
     let own = dim.source_table.as_deref().unwrap_or(base);
     let mut out: Vec<String> = dim.source_table.iter().cloned().collect();
     for (_, to) in super::window_members::hops(def, base, own, &dim.expr) {
@@ -1038,8 +1034,7 @@ pub(super) fn na_dim_source_tables(
     queried_dim_keys: &HashSet<String>,
 ) -> Vec<String> {
     collect_na_groups(view_name, def, resolved_mets, queried_dim_keys)
-        .map(|groups| collect_na_dim_source_tables(def, &groups))
-        .unwrap_or_default()
+        .map_or_default(|groups| collect_na_dim_source_tables(def, &groups))
 }
 
 /// A `(metric index, NA dimension name, lowercased source table)` triple —

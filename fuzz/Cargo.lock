@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "semantic_views"
-version = "0.18.0"
+version = "0.20.0"
 dependencies = [
  "arbitrary",
  "duckdb",

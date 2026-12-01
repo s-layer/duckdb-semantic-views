@@ -3829,8 +3829,12 @@ static void sv_wire_str(string &out, const string &s) {
 static void sv_wire_node(string &out, ParseResult &pr) {
     out.push_back(static_cast<char>(pr.type));
     sv_wire_str(out, pr.Name());
-    sv_wire_u32(out, pr.offset.IsValid() ? static_cast<uint32_t>(pr.offset.GetIndex()) : UINT32_MAX);
-    sv_wire_u32(out, pr.length.IsValid() ? static_cast<uint32_t>(pr.length.GetIndex()) : UINT32_MAX);
+    // DuckDB 2.0.1 made `offset`/`length` private plain integers with validity
+    // flags; the accessors give back the optional_idx view 2.0.0 exposed.
+    const auto offset = pr.GetOffset();
+    const auto length = pr.GetLength();
+    sv_wire_u32(out, offset.IsValid() ? static_cast<uint32_t>(offset.GetIndex()) : UINT32_MAX);
+    sv_wire_u32(out, length.IsValid() ? static_cast<uint32_t>(length.GetIndex()) : UINT32_MAX);
     string value;
     vector<reference<ParseResult>> children;
     switch (pr.type) {
@@ -3897,13 +3901,15 @@ struct SvGrammarSpan {
 static SvGrammarSpan sv_grammar_span(TokenIterator &tokens, ParseResult &pr) {
     SvGrammarSpan span;
     span.last = tokens.Size();
-    if (!pr.offset.IsValid() || !pr.length.IsValid()) {
+    const auto offset = pr.GetOffset();
+    const auto length = pr.GetLength();
+    if (!offset.IsValid() || !length.IsValid()) {
         span.end = tokens.Size() == 0 ? 0 : tokens.GetToken(tokens.Size() - 1).offset +
                                                 tokens.GetToken(tokens.Size() - 1).text.size();
         return span;
     }
-    span.start = pr.offset.GetIndex();
-    span.end = span.start + pr.length.GetIndex();
+    span.start = offset.GetIndex();
+    span.end = span.start + length.GetIndex();
     // The tokens are in query order: binary-search the first one at or after
     // `start`, then take them while they end inside the span.
     idx_t lo = 0, hi = tokens.Size();

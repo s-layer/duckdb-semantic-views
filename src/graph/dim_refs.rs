@@ -145,11 +145,7 @@ pub fn validate_dimension_references(def: &SemanticViewDefinition) -> Result<(),
     if refs.is_empty() && fact_refs.is_empty() {
         return Ok(());
     }
-    let base = def
-        .tables
-        .first()
-        .map(|t| t.alias.clone())
-        .unwrap_or_default();
+    let base = def.tables.first().map_or_default(|t| t.alias.clone());
     let referrers = refs
         .iter()
         .map(|r| {

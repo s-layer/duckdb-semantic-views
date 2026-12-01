@@ -1574,9 +1574,7 @@ fn render_single_grain(
 ) -> String {
     let group = &plan.groups[0];
     let roles = &group.roles;
-    let where_tables = where_clause
-        .map(|w| w.source_tables.clone())
-        .unwrap_or_default();
+    let where_tables = where_clause.map_or_default(|w| w.source_tables.clone());
     if let Some(key) = &group.bridge_key {
         let dims: Vec<(Option<String>, String)> = resolved_dims
             .iter()
@@ -1887,9 +1885,7 @@ fn render_multi_grain(
     where_clause: Option<&ResolvedWhere>,
 ) -> Result<String, super::types::ExpandError> {
     let mut sql = String::with_capacity(512);
-    let where_tables = where_clause
-        .map(|w| w.source_tables.clone())
-        .unwrap_or_default();
+    let where_tables = where_clause.map_or_default(|w| w.source_tables.clone());
     let queried_dim_keys: HashSet<String> = resolved_dims
         .iter()
         .map(|d| crate::ident::normalize_ident_part(&d.name))
