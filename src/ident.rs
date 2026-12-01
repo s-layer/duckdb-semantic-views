@@ -568,7 +568,7 @@ fn part_key(part: &str) -> String {
 #[must_use]
 pub fn last_part_key(raw: &str) -> String {
     match parse_qualified_identifier_with_quoting(raw.trim()) {
-        Ok(parts) => parts.last().map(|(p, _)| part_key(p)).unwrap_or_default(),
+        Ok(parts) => parts.last().map_or_default(|(p, _)| part_key(p)),
         Err(_) => normalize_ident_part(raw),
     }
 }

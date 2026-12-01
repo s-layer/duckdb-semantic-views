@@ -306,8 +306,7 @@ pub fn bind(
             else {
                 let declared: Vec<String> = def.variables.iter().map(|v| v.name.clone()).collect();
                 let hint = crate::util::suggest_closest(name, &declared)
-                    .map(|s| format!(" Did you mean '{s}'?"))
-                    .unwrap_or_default();
+                    .map_or_default(|s| format!(" Did you mean '{s}'?"));
                 return Err(format!(
                     "semantic view '{view_name}' has no variable '{name}'.{hint}"
                 ));

@@ -178,9 +178,7 @@ fn lower(
         args.push(format!("variables := {{{}}}", clause.items.join(", ")));
     }
 
-    let alias = table_alias(root)
-        .map(|a| format!(" {}", clean(&tree.text(a))))
-        .unwrap_or_default();
+    let alias = table_alias(root).map_or_default(|a| format!(" {}", clean(&tree.text(a))));
     Ok(format!("semantic_view({}){alias}", args.join(", ")))
 }
 

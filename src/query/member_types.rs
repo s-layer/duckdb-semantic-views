@@ -437,8 +437,7 @@ fn member_request(def: &SemanticViewDefinition, kind: &str, name: &str) -> Reque
                 .metrics
                 .iter()
                 .find(|m| m.name == name && m.window_spec.is_some())
-                .map(|m| crate::expand::window_required_dimensions(def, m))
-                .unwrap_or_default(),
+                .map_or_default(|m| crate::expand::window_required_dimensions(def, m)),
             metrics: vec![name.to_string()],
             facts: Vec::new(),
         },

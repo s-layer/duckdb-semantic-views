@@ -266,8 +266,7 @@ fn graph_chain_reaches(graph: &crate::graph::RelationshipGraph, from: &str, to: 
 fn first_table(def: &SemanticViewDefinition) -> String {
     def.tables
         .first()
-        .map(|t| t.alias.to_ascii_lowercase())
-        .unwrap_or_default()
+        .map_or_default(|t| t.alias.to_ascii_lowercase())
 }
 
 /// The tables a query with `mets` reads rows from, each lowercased once: the

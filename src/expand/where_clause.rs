@@ -288,8 +288,7 @@ pub(super) fn resolve_where_clause(
             // will actually name.
             let reached: Vec<String> = member_fact_tables
                 .get(&key)
-                .map(|reached| reached.iter().map(|t| t.to_ascii_lowercase()).collect())
-                .unwrap_or_default();
+                .map_or_default(|reached| reached.iter().map(|t| t.to_ascii_lowercase()).collect());
             for lowered in &reached {
                 if !source_tables.contains(lowered) {
                     source_tables.push(lowered.clone());
