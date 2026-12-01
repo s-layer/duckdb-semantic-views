@@ -52,3 +52,17 @@ DROP SEMANTIC VIEW dq_view;
 
 statement ok
 DROP SEMANTIC VIEW dq_view2;
+
+# A tag may hold non-ASCII letters, as in DuckDB (`$é$x$é$` is the string 'x').
+# The scanners read only ASCII tag letters, so the `--` inside was blanked as a
+# comment and CREATE failed with "Unclosed '('".
+statement ok
+CREATE SEMANTIC VIEW dq_view_utf8_tag AS
+  TABLES (s AS dq_sales)
+  DIMENSIONS (s.label AS $é$--a, (b)$é$)
+  METRICS (s.total AS SUM(amount));
+
+query TI rowsort
+SELECT * FROM SEMANTIC_VIEW(dq_view_utf8_tag DIMENSIONS label METRICS total);
+----
+--a, (b)	60

@@ -702,6 +702,32 @@ mod tests {
         assert_eq!(read_dollar_tag_len(b"$_t9$x", 0), Some(5));
     }
 
+    // DuckDB, like PostgreSQL, takes bytes >= 0x80 as tag letters:
+    // `SELECT $é$x$é$` is the string 'x'. Reading only ASCII here left
+    // `$é$--x$é$` as live code, so its `--` was blanked as a comment and
+    // CREATE refused a valid expression with "Unclosed '('".
+    #[test]
+    fn dollar_tag_may_hold_non_ascii_letters() {
+        assert_eq!(
+            read_dollar_tag_len("$é$x$é$".as_bytes(), 0),
+            Some("$é$".len())
+        );
+        assert_eq!(
+            read_dollar_tag_len("$aé1$x$aé1$".as_bytes(), 0),
+            Some("$aé1$".len())
+        );
+    }
+
+    #[test]
+    fn a_comment_marker_inside_a_non_ascii_dollar_tag_is_string_content() {
+        assert_eq!(blank_sql_comments("length($é$--x$é$)"), "length($é$--x$é$)");
+    }
+
+    #[test]
+    fn a_comment_after_a_non_ascii_dollar_quote_is_still_blanked() {
+        assert_eq!(blank_sql_comments("$é$/*$é$ x -- c"), "$é$/*$é$ x     ");
+    }
+
     #[test]
     fn dollar_tag_rejects_invalid_openers() {
         // P-6: these are the forms the extractor used to accept but the
