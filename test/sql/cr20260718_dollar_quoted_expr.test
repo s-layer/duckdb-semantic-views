@@ -66,3 +66,26 @@ query TI rowsort
 SELECT * FROM SEMANTIC_VIEW(dq_view_utf8_tag DIMENSIONS label METRICS total);
 ----
 --a, (b)	60
+
+# The same holds for the dollar quote round a YAML body, which the CREATE-body
+# extractor reads through the same tag rule: a non-ASCII tag was refused with
+# "Invalid dollar-quote tag".
+statement ok
+CREATE SEMANTIC VIEW dq_yaml_utf8_tag FROM YAML $é$
+tables:
+  - alias: s
+    table: dq_sales
+dimensions:
+  - name: label
+    expr: "'--a, (b)'"
+    source_table: s
+metrics:
+  - name: total
+    expr: SUM(s.amount)
+    source_table: s
+$é$
+
+query TI rowsort
+SELECT * FROM SEMANTIC_VIEW(dq_yaml_utf8_tag DIMENSIONS label METRICS total);
+----
+--a, (b)	60

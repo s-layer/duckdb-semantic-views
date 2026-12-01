@@ -155,9 +155,9 @@ pub fn starts_with_keyword_ci(s: &str, kw: &str) -> bool {
 /// Returns `None` when `start` is out of bounds or `bytes[start]` is not `$`,
 /// so callers may probe any offset without a prior bounds/`$` check. When it
 /// returns `Some(len)`, `bytes[start]` was `$` and `&bytes[start..start + len]`
-/// is the opener (e.g. `$$`, `$yaml$`). The tag body is ASCII alphanumerics and
-/// `_` and may **not** start with a digit — `$1` is a positional parameter, not
-/// a dollar-quote tag — matching `PostgreSQL`/`DuckDB`. The empty tag `$$` is
+/// is the opener (e.g. `$$`, `$yaml$`, `$é$`). The tag body is letters, `_`,
+/// digits and any byte >= 0x80, and may **not** start with a digit — `$1` is a
+/// positional parameter, not a dollar-quote tag — matching `PostgreSQL`/`DuckDB`. The empty tag `$$` is
 /// valid; the returned length includes both `$` delimiters. A `$` that
 /// follows an identifier byte (with only `$`s between) is part of that
 /// identifier and opens nothing.
