@@ -118,23 +118,14 @@ impl IdentRef<'_> {
         crate::ident::normalize_ident_part(&self.raw[..first_part_len(self.raw)])
     }
 
-    /// The normalized (quote-stripped, lowercased) key of the chain's **last**
-    /// part — the called name for a function head: `main.sum` → `sum`, but
-    /// `"main.sum"` → `main.sum` because the dot lives *inside* a quoted part
-    /// and so does not separate qualifiers. Splitting the joined [`key`] on `.`
-    /// cannot make this distinction (a quoted dot and a qualifier dot look
-    /// identical there), so this parses quote-aware via
-    /// [`crate::ident::parse_qualified_identifier_with_quoting`].
-    ///
-    /// [`key`]: IdentRef::key
+    /// The match key of the chain's **last** part
+    /// ([`crate::ident::last_part_key`]) — the called name for a function
+    /// head: `main.sum` → `sum`, but `"main.sum"` → `"main.sum"` because the
+    /// dot lives *inside* a quoted part and so does not separate qualifiers.
+    /// The key is a member name's key, so a reference's last part compares
+    /// with [`crate::ident::normalize_ident_part`] of a member name.
     pub(crate) fn last_part_key(&self) -> String {
-        match crate::ident::parse_qualified_identifier_with_quoting(self.raw.trim()) {
-            Ok(parts) => parts
-                .last()
-                .map(|(p, _)| p.to_ascii_lowercase())
-                .unwrap_or_default(),
-            Err(_) => crate::ident::normalize_ident_part(self.raw),
-        }
+        crate::ident::last_part_key(self.raw)
     }
 }
 
@@ -357,6 +348,19 @@ pub(crate) fn call_is_windowed(expr: &str, head: &IdentRef<'_>) -> bool {
     })
 }
 
+/// Whether `expr` calls a window function outside its subqueries (Phase 8.3):
+/// a fact or dimension holding one is computed over its whole table
+/// (`expand::window_members`). A window inside a subquery is the subquery's.
+pub(crate) fn has_window_call(expr: &str) -> bool {
+    let spans = subquery_spans(expr);
+    scan_function_heads(expr).into_iter().any(|head| {
+        !spans
+            .iter()
+            .any(|&(start, end)| start <= head.start && head.start < end)
+            && call_is_windowed(expr, &head)
+    })
+}
+
 /// The offset just past the call that `head` (from [`scan_function_heads`])
 /// opens: past its argument list, past an ordered-set aggregate's `WITHIN
 /// GROUP (ORDER BY …)` (where `percentile_cont` and `mode` take the value they
@@ -484,6 +488,11 @@ fn skip_type(bytes: &[u8], start: usize) -> usize {
             },
         };
     }
+}
+
+/// Offset just past the `)` that closes the `(` at `expr[open]`.
+pub(crate) fn closing_paren(expr: &str, open: usize) -> usize {
+    skip_balanced(expr.as_bytes(), open, b'(', b')')
 }
 
 /// Offset just past the bracket that closes the `open` at `bytes[i]`, skipping
@@ -1078,6 +1087,125 @@ pub(crate) fn rewrite_qualifier(expr: &str, alias: &str, replacement: &str) -> S
     }
     out.push_str(&expr[copied..]);
     out
+}
+
+/// The kind of a level-of-detail clause (Phase 8.5): `FIXED`, `INCLUDE` or
+/// `EXCLUDE DIMENSIONS (...)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LodKind {
+    Fixed,
+    Include,
+    Exclude,
+}
+
+impl LodKind {
+    /// The clause's keyword, upper case.
+    pub(crate) fn keyword(self) -> &'static str {
+        match self {
+            Self::Fixed => "FIXED",
+            Self::Include => "INCLUDE",
+            Self::Exclude => "EXCLUDE",
+        }
+    }
+}
+
+/// One `FIXED | INCLUDE | EXCLUDE DIMENSIONS (...)` clause in expression text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LodClause {
+    pub(crate) kind: LodKind,
+    /// Byte offset of the kind keyword.
+    pub(crate) start: usize,
+    /// Byte offset just past the clause's closing `)`.
+    pub(crate) end: usize,
+    /// The entries of its list, trimmed, as written.
+    pub(crate) entries: Vec<String>,
+}
+
+/// Every level-of-detail clause in `expr` (Phase 8.5), in source order: the
+/// word `FIXED`, `INCLUDE` or `EXCLUDE` followed by `DIMENSIONS (`, outside
+/// literals and quoted names. Nothing else in an expression has that shape:
+/// `DIMENSIONS` is no function of `DuckDB`'s.
+pub(crate) fn lod_clauses(expr: &str) -> Vec<LodClause> {
+    let bytes = expr.as_bytes();
+    let mut out = Vec::new();
+    for head in scan_function_heads(expr) {
+        if !head.raw.eq_ignore_ascii_case("dimensions") {
+            continue;
+        }
+        // The word before it, with only whitespace between.
+        let before = expr[..head.start].trim_end();
+        let word_start = before
+            .bytes()
+            .rposition(|b| !crate::util::is_ident_byte(b))
+            .map_or(0, |p| p + 1);
+        let word = &before[word_start..];
+        let kind = match word.to_ascii_lowercase().as_str() {
+            "fixed" => LodKind::Fixed,
+            "include" => LodKind::Include,
+            "exclude" => LodKind::Exclude,
+            _ => continue,
+        };
+        if before.len() == head.start || before[..word_start].ends_with(['.', '"']) {
+            continue;
+        }
+        let open = skip_whitespace_and_comments(bytes, head.end);
+        let end = skip_balanced(bytes, open, b'(', b')');
+        let inner = expr.get(open + 1..end.saturating_sub(1)).unwrap_or("");
+        // Split as every DDL list is (`body_parser::scan`): one trailing comma
+        // is tolerated, and a leading or interior stray comma leaves an empty
+        // entry, which `graph::lod::resolve_lod` refuses.
+        let entries = if inner.trim().is_empty() {
+            Vec::new()
+        } else {
+            match crate::body_parser::scan::split_at_depth0_commas(inner) {
+                Ok(parts) => parts
+                    .into_iter()
+                    .map(|(_, e)| e.trim().to_string())
+                    .collect(),
+                Err(_) => vec![String::new()],
+            }
+        };
+        out.push(LodClause {
+            kind,
+            start: word_start,
+            end,
+            entries,
+        });
+    }
+    out
+}
+
+/// The offset of the `(` that most closely encloses `pos` in `expr`, outside
+/// literals and quoted names, or `None` at the top level.
+pub(crate) fn enclosing_paren(expr: &str, pos: usize) -> Option<usize> {
+    let bytes = expr.as_bytes();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < pos.min(bytes.len()) {
+        match bytes[i] {
+            b'\'' => {
+                i = skip_single_quoted(bytes, i);
+                continue;
+            }
+            b'"' => {
+                i = skip_quoted_part(bytes, i);
+                continue;
+            }
+            b'$' => {
+                if let Some(next) = try_skip_dollar_quoted(bytes, i) {
+                    i = next;
+                    continue;
+                }
+            }
+            b'(' => stack.push(i),
+            b')' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    stack.pop()
 }
 
 #[cfg(test)]
@@ -2010,5 +2138,37 @@ mod tests {
             .map(|r| r.raw)
             .collect();
         assert_eq!(refs, vec!["o.price$usd$", "o.a$b"]);
+    }
+
+    #[test]
+    fn lod_clauses_are_found_outside_literals() {
+        let e = "AVG(COUNT(o.id) FIXED DIMENSIONS (c.id, c.\"a,b\")) + 'FIXED DIMENSIONS (x)'";
+        let got = lod_clauses(e);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].kind, LodKind::Fixed);
+        assert_eq!(got[0].entries, vec!["c.id", "c.\"a,b\""]);
+        assert_eq!(
+            &e[got[0].start..got[0].end],
+            "FIXED DIMENSIONS (c.id, c.\"a,b\")"
+        );
+        assert_eq!(enclosing_paren(e, got[0].start), Some(3));
+        let empty = lod_clauses("SUM(o.x) fixed dimensions ( )");
+        assert_eq!(empty[0].entries, Vec::<String>::new());
+        assert!(lod_clauses("o.fixed DIMENSIONS (x)").is_empty());
+        // One trailing comma is tolerated, as in every DDL list; an interior
+        // stray comma leaves an empty entry.
+        assert_eq!(
+            lod_clauses("SUM(o.x) FIXED DIMENSIONS (c.id, c.r,)")[0].entries,
+            vec!["c.id", "c.r"]
+        );
+        assert_eq!(
+            lod_clauses("SUM(o.x) FIXED DIMENSIONS (c.id,, c.r)")[0].entries,
+            vec![String::new()]
+        );
+        assert_eq!(
+            lod_clauses("SUM(x) EXCLUDE DIMENSIONS (o.c)")[0].kind,
+            LodKind::Exclude
+        );
+        assert_eq!(enclosing_paren("a + (b)", 2), None);
     }
 }

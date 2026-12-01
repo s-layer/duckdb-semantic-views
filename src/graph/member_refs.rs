@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 
 use crate::errors::ParseError;
-use crate::expr_tokens::scan_references;
+use crate::expr_tokens::{has_window_call, scan_references};
 use crate::ident::normalize_ident_part;
 use crate::model::SemanticViewDefinition;
 
@@ -74,6 +74,18 @@ pub fn validate_member_references(def: &SemanticViewDefinition) -> Result<(), Pa
         }
     }
 
+    // Phase 8.2: the keys a dimension's expression may also name, another
+    // table's dimension (`region.d_region_name`).
+    let dimension_keys: HashSet<String> = def
+        .dimensions
+        .iter()
+        .filter_map(|d| {
+            d.source_table
+                .as_ref()
+                .map(|src| normalize_ident_part(&format!("{src}.{}", d.name)))
+        })
+        .collect();
+
     // (kind, name, source_table, the texts to check) for every member that
     // carries one. A window metric is emitted from its `WindowSpec` alone
     // (`expand::window`), so its texts are the inner metric, the function's
@@ -129,6 +141,16 @@ pub fn validate_member_references(def: &SemanticViewDefinition) -> Result<(), Pa
             }
             if member_keys.contains(&chain.key()) {
                 continue; // A declared fact or metric, own-qualified: the legal cross-table form.
+            }
+            if dimension_keys.contains(&chain.key())
+                && (kind == "dimension"
+                    || (kind == "fact" && texts.iter().any(|t| has_window_call(t))))
+            {
+                // Phase 8.2: a dimension may reference a related table's
+                // dimension (`graph::dim_refs` checks which ones). Phase 8.3:
+                // so may a fact holding a window function, which is computed
+                // before the query, as Snowflake allows (fixture 11 W9).
+                continue;
             }
             return Err(ParseError::positionless(format!(
                 "semantic view: {kind} '{name}' references '{raw}', a column of \
@@ -225,6 +247,7 @@ mod tests {
                 cardinality: Cardinality::ManyToOne,
                 asof: None,
                 range_end: None,
+                generated_name: false,
             }],
             ..SemanticViewDefinition::default()
         }
@@ -327,6 +350,29 @@ mod tests {
         assert!(validate_member_references(&def).is_ok());
     }
 
+    /// Phase 8.3 (fixture 11 W9): a fact holding a window function may read a
+    /// related table's dimension, as a dimension may; a plain fact may not.
+    #[test]
+    fn a_window_fact_may_read_another_tables_dimension() {
+        let mut def = base_def();
+        def.dimensions = vec![dim("region", "c.region", Some("c"))];
+        def.facts = vec![fact(
+            "rev_by_region",
+            "SUM(o.amount) OVER (PARTITION BY c.region)",
+            Some("o"),
+        )];
+        assert!(validate_member_references(&def).is_ok());
+        def.facts = vec![fact("plain", "o.amount + c.region", Some("o"))];
+        assert!(validate_member_references(&def).is_err());
+        // A window only inside a subquery is the subquery's.
+        def.facts = vec![fact(
+            "sub",
+            "c.region || (SELECT max(1) OVER () FROM t)",
+            Some("o"),
+        )];
+        assert!(validate_member_references(&def).is_err());
+    }
+
     /// The check covers dimensions and facts, not only metrics.
     #[test]
     fn rejects_a_raw_foreign_column_in_a_dimension_and_in_a_fact() {
@@ -337,6 +383,30 @@ mod tests {
         let mut def2 = base_def();
         def2.facts = vec![fact("f", "o.amount * c.rate", Some("o"))];
         assert!(validate_member_references(&def2).is_err(), "fact");
+    }
+
+    /// Phase 8.2 lets only a DIMENSION name another table's dimension: a fact
+    /// or metric naming one is still a foreign reference (review of #362).
+    #[test]
+    fn only_a_dimension_may_name_another_tables_dimension() {
+        let with = |f: fn(&mut SemanticViewDefinition)| {
+            let mut def = base_def();
+            def.dimensions = vec![dim("region_dim", "c.region", Some("c"))];
+            f(&mut def);
+            validate_member_references(&def)
+        };
+        assert!(
+            with(|d| d.dimensions.push(dim("d", "c.region_dim", Some("o")))).is_ok(),
+            "dimension"
+        );
+        assert!(
+            with(|d| d.facts = vec![fact("f", "c.region_dim", Some("o"))]).is_err(),
+            "fact"
+        );
+        assert!(
+            with(|d| d.metrics = vec![metric("m", "COUNT(c.region_dim)", Some("o"))]).is_err(),
+            "metric"
+        );
     }
 
     /// Case and quoting follow `DuckDB`'s rule (CLAUDE.md): the qualifier matches

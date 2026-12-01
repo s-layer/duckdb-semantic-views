@@ -370,7 +370,7 @@ Each entry in the ``dimensions`` list declares a named grouping expression.
      - string
      - No
      - null
-     - Table alias this dimension comes from. Used for join dependency resolution. Must be an alias declared in ``tables`` (any case), also in a single-table view. Write it unquoted: a quoted alias such as ``'"O"'`` is accepted only in a single-table view (a known limitation).
+     - Table alias this dimension comes from. Used for join dependency resolution. Must be an alias declared in ``tables`` (any case), also in a single-table view. Write it unquoted: a quoted alias such as ``'"O"'`` is accepted only in a single-table view (a known limitation). An :ref:`LOD dimension <ref-create-lod>` has none, and its ``expr`` holds the whole LOD expression, its ``FIXED``, ``INCLUDE`` or ``EXCLUDE DIMENSIONS (...)`` included.
    * - ``output_type``
      - string
      - No
@@ -602,12 +602,12 @@ Each entry in the ``facts`` list declares a named row-level expression. Facts ca
      - string
      - Yes
      -
-     - Row-level SQL expression. Must not contain aggregate functions.
+     - Row-level SQL expression. Must not contain aggregate functions, except in an :ref:`LOD fact <ref-create-lod>`, whose ``expr`` holds the whole LOD expression, its ``FIXED``, ``INCLUDE`` or ``EXCLUDE DIMENSIONS (...)`` included.
    * - ``source_table``
      - string
      - No
      - null
-     - Table alias this fact is scoped to.
+     - Table alias this fact is scoped to. An LOD fact has none.
    * - ``output_type``
      - string
      - No
@@ -708,14 +708,14 @@ Each entry in the ``joins`` list declares a FK/PK relationship between tables. T
      - The end column of a :ref:`range relationship <ref-create-range-relationships>`, whose start column is its one ``ref_columns`` entry (``REFERENCES p(BETWEEN start_ts AND end_ts EXCLUSIVE)`` is ``ref_columns: [start_ts]`` and ``range_end: end_ts``). Omitted for any other relationship. *(Added in 0.19.0.)*
    * - ``name``
      - string
-     - Yes
-     -
-     - Relationship name, referenced by ``using_relationships`` for role-playing dimensions. Must be unique among the view's relationships, compared the way DuckDB compares identifiers (``r``, ``R`` and ``"r"`` are one name).
+     - No
+     - generated
+     - Relationship name, referenced by ``using_relationships`` for role-playing dimensions. Must be unique among the view's relationships, compared the way DuckDB compares identifiers (``r``, ``R`` and ``"r"`` are one name). A relationship without one gets a generated ``SYS_RELATIONSHIP_<id>`` name, as in the DDL form, and the export leaves it out again. *(Optional since 0.20.0.)*
    * - ``cardinality``
      - string
      - No
      - ``ManyToOne``
-     - ``ManyToOne`` or ``OneToOne``. Used for fan trap detection.
+     - ``ManyToOne``, ``OneToOne`` or ``ManyToMany``. Inferred again at ``CREATE``. Used for fan trap detection and for :ref:`direct many-to-many relationships <ref-create-direct-many-to-many>`.
 
 .. code-block:: yaml
 

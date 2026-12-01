@@ -1,9 +1,9 @@
 //! `SHOW SEMANTIC DIMENSIONS ... FOR METRIC` dispatcher (ST-2).
 //!
 //! A two-argument TF `(view_name, metric_name)` returning Snowflake's columns
-//! `(table_name, name, data_type, required, synonyms, comment)`: five VARCHAR
-//! and the BOOL `required`, which goes last on the wire and fourth in the
-//! output. It doesn't fit the shared `EntityRow` (extra metric arg, fan-trap
+//! `(table_name, name, data_type, required, synonyms, comment, labels)`: six
+//! VARCHAR and the BOOL `required`, which goes last on the wire and fourth in
+//! the output. It doesn't fit the shared `EntityRow` (extra metric arg, fan-trap
 //! reachability filter, BOOL column), so it keeps its own body — but routes the
 //! scaffold through [`crate::ddl::read_ffi::run_dispatcher`] like every other
 //! read-side function.
@@ -141,8 +141,22 @@ unsafe fn show_dims_for_metric(
         // Built only to surface a malformed graph as an error, as before.
         RelationshipGraph::from_definition(&def).map_err(|e| format!("graph error: {e}"))?;
     }
-    let mut rows: Vec<(Vec<String>, bool)> = crate::expand::dimensions_for_metric(&def, met)
+    // Phase 8.4: a many-to-many relationship is walked as the query walks it,
+    // through its table of keys, which fans out from the key to the far side.
+    let bridged = crate::expand::lower_many_to_many(&def);
+    // Phase 8.5: an LOD metric is walked as the query reads it, over the
+    // hidden tables of its LOD expressions.
+    let lowered = crate::expand::lower_lod(&bridged);
+    let met = lowered
+        .metrics
+        .iter()
+        .find(|m| m.name == met.name)
+        .unwrap_or(met);
+    let mut rows: Vec<(Vec<String>, bool)> = crate::expand::dimensions_for_metric(&lowered, met)
         .into_iter()
+        // Phase 8.5b: an INCLUDE or EXCLUDE expression is computed at the
+        // query's dimensions, so it is grouped only by those its rows reach.
+        .filter(|d| crate::expand::lod_grain_allows(&bridged, &met.name, &d.name))
         .map(|d| {
             let table_name = d
                 .source_table
@@ -156,6 +170,11 @@ unsafe fn show_dims_for_metric(
                     types.dimension(&d.name, d.output_type.as_ref()),
                     format_json_array(&d.synonyms),
                     d.comment.clone().unwrap_or_default(),
+                    format_json_array(&if d.is_filter {
+                        vec!["FILTER".to_string()]
+                    } else {
+                        Vec::new()
+                    }),
                 ],
                 required_dim_names.contains(&crate::ident::normalize_ident_part(&d.name)),
             )

@@ -1,8 +1,11 @@
 pub(crate) mod bare_columns;
+mod dim_refs;
 mod dims_for_metric;
 mod facts;
 mod fan_trap;
 mod join_resolver;
+pub(crate) mod lod;
+mod many_to_many;
 #[cfg(feature = "extension")]
 pub(crate) use join_resolver::range_condition;
 mod materialization;
@@ -21,6 +24,7 @@ mod where_clause;
 #[cfg_attr(not(feature = "extension"), allow(dead_code))]
 pub(crate) mod wildcard;
 mod window;
+mod window_members;
 
 #[cfg(test)]
 mod test_helpers;
@@ -126,6 +130,8 @@ pub use types::{
 };
 
 // Crate-internal API (used by ddl/show_dims_for_metric.rs under extension feature)
+pub use lod::{lod_grain_allows, lod_lowered_for_probe, lower_lod};
+pub use many_to_many::{has_many_to_many, lower_many_to_many};
 #[cfg(feature = "extension")]
 pub(crate) use materialization::find_routing_materialization_name;
 pub(crate) use multi_path::refused_as_many_to_many;
@@ -137,3 +143,5 @@ pub(crate) use where_clause::PARAM_FUNCTION;
 // Read-side member-type probe (TECH-DEBT #51, `query::member_types`).
 pub(crate) use facts::collect_derived_metric_source_tables;
 pub(crate) use window::window_required_dimensions;
+// The CREATE check of window facts and dimensions (`ddl::define`).
+pub use window_members::validate_window_members;

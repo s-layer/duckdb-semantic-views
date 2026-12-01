@@ -84,16 +84,38 @@ pub struct DistinctRange {
 }
 
 impl TableRef {
-    /// The name `DESCRIBE` and the `SHOW` listings give the table: its
-    /// physical table, or for an inline-query table, which has none, its alias
-    /// (Snowflake lists every logical table by its alias).
+    /// The name `DESCRIBE` and the `SHOW` listings give the table: its alias,
+    /// as Snowflake lists every logical table (fixture 8 lists `qty` under
+    /// `LI`, the alias of `line_items`). Only `DESCRIBE`'s `BASE_TABLE_NAME`
+    /// names the physical table, so two logical tables over one physical table
+    /// stay apart.
+    ///
+    /// The alias is given as its identifier, without the quotes it may be
+    /// declared with (`"Ship To"` lists as `Ship To`), as Snowflake lists a
+    /// quoted name.
     #[must_use]
-    pub fn listed_name(&self) -> &str {
-        if self.definition.is_some() {
-            &self.alias
-        } else {
-            &self.table
+    pub fn listed_name(&self) -> String {
+        match crate::ident::parse_qualified_identifier_with_quoting(self.alias.trim()) {
+            Ok(mut parts) if parts.len() == 1 => parts.remove(0).0,
+            _ => self.alias.clone(),
         }
+    }
+}
+
+/// A view's tables by the name SHOW and DESCRIBE list them by
+/// ([`TableRef::listed_name`]), from [`SemanticViewDefinition::alias_to_table_map`].
+#[derive(Debug, Clone, Default)]
+pub struct ListedTables(std::collections::HashMap<String, String>);
+
+impl ListedTables {
+    /// The listed name of the table a member or relationship names by `alias`.
+    /// A member's alias is stored as written, so it is matched as `DuckDB`
+    /// matches identifiers, case-insensitively and with or without quotes
+    /// (`LI.qty` is on the table declared `li`). `None` for an alias the view
+    /// does not declare.
+    #[must_use]
+    pub fn get(&self, alias: &str) -> Option<&String> {
+        self.0.get(&crate::ident::normalize_ident_part(alias))
     }
 }
 
@@ -780,6 +802,9 @@ pub struct Fact {
 /// Inferred from PK/UNIQUE constraints at define time (Phase 33).
 /// `ManyToOne`: FK columns on the from-side table are bare (no PK/UNIQUE match).
 /// `OneToOne`: FK columns on the from-side table match a PK or UNIQUE constraint.
+/// `ManyToMany` (Phase 8.4): the referenced columns are not a PK or UNIQUE
+/// key of the referenced table, so a row on either side can match many on the
+/// other (Snowflake's direct many-to-many relationship).
 /// Defaults to `ManyToOne` when deserialized from JSON without this field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -787,6 +812,7 @@ pub enum Cardinality {
     #[default]
     ManyToOne,
     OneToOne,
+    ManyToMany,
 }
 
 impl Cardinality {
@@ -875,6 +901,56 @@ pub struct Join {
     /// a range relationship. Like `asof`, it needs storage format 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range_end: Option<String>,
+    /// Phase 8: the relationship was declared without a name
+    /// (`o(customer_id) REFERENCES c`, as Snowflake allows), so `name` holds a
+    /// generated `SYS_RELATIONSHIP_<uuid>`. `DESCRIBE` shows that name;
+    /// `GET_DDL` and the YAML export leave it out, so the entry reads back
+    /// unnamed. Stored JSON without it is a named relationship. It needs no
+    /// new storage format: an older release reads the generated name as an
+    /// ordinary one and answers the same, only writing that name in `GET_DDL`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated_name: bool,
+}
+
+impl Join {
+    /// The name an unnamed relationship gets: `SYS_RELATIONSHIP_` and a
+    /// lowercase, hyphenated 128-bit hex id, the shape Snowflake gives one
+    /// (fixture 12). Snowflake draws a random UUID on every `CREATE`; this one is
+    /// derived from the entry's position, its tables and its foreign-key
+    /// columns, so the same view always names it the same, through `GET_DDL` and
+    /// the YAML export too, and two entries differ by position at least. The
+    /// position makes it change when an entry is inserted before it.
+    #[must_use]
+    pub fn generated_name_at(&self, index: usize) -> String {
+        // FNV-1a over the entry, twice with different offsets, for 128 bits that
+        // stay the same across builds (std's hasher makes no such promise).
+        // Not the REFERENCES columns: CREATE fills an empty list from the
+        // target's key and `GET_DDL` drops one that matches it, so they differ
+        // between the written and the stored form. The position already tells
+        // two entries apart.
+        let key = format!(
+            "{index}\u{1f}{}\u{1f}{}\u{1f}{}",
+            self.from_alias.to_ascii_lowercase(),
+            self.fk_columns.join("\u{1e}").to_ascii_lowercase(),
+            self.table.to_ascii_lowercase(),
+        );
+        let fnv = |offset: u64| {
+            key.bytes().fold(offset, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+        };
+        let hi = fnv(0xcbf2_9ce4_8422_2325);
+        let lo = fnv(0x6c62_272e_07bb_0142);
+        let hex = format!("{hi:016x}{lo:016x}");
+        format!(
+            "SYS_RELATIONSHIP_{}-{}-{}-{}-{}",
+            &hex[0..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..32]
+        )
+    }
 }
 
 /// Current storage-format version stamped into freshly written definitions
@@ -891,16 +967,21 @@ pub struct Join {
 /// references, which a version-1 reader misreads or cannot load.
 ///
 /// 3 (Phase 7.1, 7.2): ASOF and range relationships (`Join::asof`,
-/// `Join::range_end`), which a version-2 reader would join on equality. A stamp
-/// above this value is refused by [`SemanticViewDefinition::from_json`], so
-/// the next such change is reported instead of misread.
+/// `Join::range_end`), which a version-2 reader would join on equality.
+///
+/// 4 (Phase 8.2): a dimension written as another table's dimension
+/// (`region.d_region_name`), which a version-3 reader reads as a column of
+/// that table: a binder error, or that column's value where the dimension's
+/// is meant. A stamp above this value is refused by
+/// [`SemanticViewDefinition::from_json`], so the next such change is reported
+/// instead of misread.
 ///
 /// This is the newest format this release reads and writes, not the stamp
 /// every row gets: a view is stamped with
 /// [`SemanticViewDefinition::required_schema_version`], the lowest format
 /// that reads it, so a view that uses nothing newer stays readable by an
 /// older release after a newer one has opened the database.
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 /// Top-level definition of a semantic view.
 ///
@@ -1009,21 +1090,27 @@ impl SemanticViewDefinition {
     /// Listed name ([`TableRef::listed_name`]) of the primary (first) table
     /// in the view: the one whose members are written unqualified.
     #[must_use]
-    pub fn base_table(&self) -> &str {
-        self.tables.first().map_or("", TableRef::listed_name)
+    pub fn base_table(&self) -> String {
+        self.tables
+            .first()
+            .map_or_else(String::new, TableRef::listed_name)
     }
 
-    /// Build a mapping from table alias to listed table name.
-    ///
-    /// Used by SHOW/DESCRIBE `VTabs` to resolve the stored alias (e.g. `"o"`)
-    /// to the real table name (e.g. `"orders"`), or to the alias itself for an
-    /// inline-query table ([`TableRef::listed_name`]).
+    /// The names SHOW/DESCRIBE `VTabs` list the view's tables by, looked up
+    /// by a member's or relationship's stored alias ([`ListedTables::get`]).
     #[must_use]
-    pub fn alias_to_table_map(&self) -> std::collections::HashMap<String, String> {
-        self.tables
-            .iter()
-            .map(|t| (t.alias.clone(), t.listed_name().to_string()))
-            .collect()
+    pub fn alias_to_table_map(&self) -> ListedTables {
+        ListedTables(
+            self.tables
+                .iter()
+                .map(|t| {
+                    (
+                        crate::ident::normalize_ident_part(&t.alias),
+                        t.listed_name(),
+                    )
+                })
+                .collect(),
+        )
     }
 }
 
@@ -1082,6 +1169,23 @@ impl SemanticViewDefinition {
     /// such a graph along its first-declared path without saying so.
     #[must_use]
     pub fn required_schema_version(&self) -> u32 {
+        // Phase 8.3: a window fact's reference to another table's dimension
+        // is stored the same way, and an older reader would read it as a
+        // column.
+        // Phase 8.4: a direct many-to-many relationship, which an older
+        // reader would join as many-to-one and count each row once per match.
+        // Phase 8.5: an LOD expression, which an older reader would splice
+        // as written.
+        if !crate::graph::dimension_references(self).is_empty()
+            || crate::graph::lod::has_lod(self)
+            || !crate::graph::window_fact_references(self).is_empty()
+            || self
+                .joins
+                .iter()
+                .any(|j| j.cardinality == Cardinality::ManyToMany)
+        {
+            return 4;
+        }
         if self
             .joins
             .iter()
@@ -1163,6 +1267,22 @@ impl SemanticViewDefinition {
         for t in &mut def.tables {
             if let Some(query) = &mut t.definition {
                 trim_in_place(query);
+            }
+        }
+        // A relationship may be declared without a name, as in the DDL form;
+        // it gets the same generated name the DDL parser would give it.
+        // A body's flag is believed only when its name is exactly the one
+        // this entry would be given (so a serialized definition reads back
+        // unchanged); any other name is a written one and gets the name
+        // checks, flag or not.
+        for (index, j) in def.joins.iter_mut().enumerate() {
+            let generated = j.generated_name_at(index);
+            j.generated_name = match j.name.as_deref() {
+                None => true,
+                Some(name) => j.generated_name && name == generated,
+            };
+            if j.generated_name {
+                j.name = Some(generated);
             }
         }
         // A variable's type and default, likewise.
@@ -1395,14 +1515,12 @@ fn validate_yaml_variables(def: &SemanticViewDefinition) -> Result<(), String> {
 
 fn validate_yaml_joins(def: &SemanticViewDefinition) -> Result<(), String> {
     for j in &def.joins {
-        let Some(name) = j.name.as_deref() else {
-            return Err(format!(
-                "relationship from '{}' to '{}' has no name; a relationship name is \
-                 required (the DDL form is 'rel_name AS from_alias(fk_cols) REFERENCES to_alias')",
-                j.from_alias, j.table
-            ));
-        };
-        slot_qualified("relationship", "name", name)?;
+        // `from_yaml` gives every unnamed relationship its generated name, so
+        // only the name a definition was written with is checked here.
+        let name = j.name.as_deref().unwrap_or_default();
+        if !j.generated_name {
+            slot_qualified("relationship", "name", name)?;
+        }
         slot_single("relationship", "from_alias", &j.from_alias)?;
         slot_single("relationship", "table", &j.table)?;
         for c in &j.fk_columns {
@@ -1661,6 +1779,10 @@ fn validate_yaml_members(def: &SemanticViewDefinition) -> Result<(), String> {
         slot_single("dimension", "name", &d.name)?;
         member_expr("dimension", &d.name, &d.expr)?;
         reject_output_type("dimension", &d.name, d.output_type.as_deref())?;
+        // An LOD dimension has no table prefix in the DDL, so no source_table.
+        if d.source_table.is_none() && crate::graph::lod::member_lod(&d.expr).is_some() {
+            continue;
+        }
         let Some(src) = d.source_table.as_deref() else {
             return Err(format!(
                 "dimension '{}' has no source_table; a dimension must name its table \
@@ -1674,6 +1796,10 @@ fn validate_yaml_members(def: &SemanticViewDefinition) -> Result<(), String> {
         slot_single("fact", "name", &f.name)?;
         member_expr("fact", &f.name, &f.expr)?;
         reject_output_type("fact", &f.name, f.output_type.as_deref())?;
+        // An LOD fact has no table prefix in the DDL, so no source_table.
+        if f.source_table.is_none() && crate::graph::lod::member_lod(&f.expr).is_some() {
+            continue;
+        }
         let Some(src) = f.source_table.as_deref() else {
             return Err(format!(
                 "fact '{}' has no source_table; a fact must name its table \
@@ -1919,20 +2045,110 @@ mod tests {
 
     const VALID_TABLES: &str = "tables:\n  - alias: o\n    table: orders\n    pk_columns: [id]\n";
 
+    /// A YAML body cannot mark its own name as generated to skip the name
+    /// checks: the flag is set only on a relationship with no name (PR #358
+    /// review).
     #[test]
-    fn yaml_join_without_a_name_is_rejected() {
-        let yaml = format!(
-            "tables:\n  - alias: o\n    table: orders\n    pk_columns: [id]\n  \
+    fn yaml_generated_name_flag_is_not_taken_from_the_body() {
+        let yaml = "tables:\n  - alias: o\n    table: orders\n    pk_columns: [id]\n  \
+             - alias: c\n    table: customers\n    pk_columns: [id]\n\
+             joins:\n  - name: \"a b; x\"\n    generated_name: true\n    from_alias: o\n    \
+             table: c\n    fk_columns: [customer_id]\n\
+             dimensions:\n  - name: region\n    expr: c.region\n    source_table: c\n\
+             metrics:\n  - name: total\n    expr: sum(o.amount)\n    source_table: o\n";
+        let e = yaml_err(yaml);
+        assert!(e.contains("relationship"), "{e}");
+    }
+
+    #[test]
+    fn yaml_join_without_a_name_gets_the_generated_name() {
+        let yaml = "tables:\n  - alias: o\n    table: orders\n    pk_columns: [id]\n  \
              - alias: c\n    table: customers\n    pk_columns: [id]\n\
              joins:\n  - from_alias: o\n    table: c\n    fk_columns: [customer_id]\n\
              dimensions:\n  - name: region\n    expr: c.region\n    source_table: c\n\
+             metrics:\n  - name: total\n    expr: sum(o.amount)\n    source_table: o\n";
+        let def = SemanticViewDefinition::from_yaml_with_size_cap("v", yaml).expect("accepted");
+        let j = &def.joins[0];
+        assert!(j.generated_name);
+        assert_eq!(j.name.as_deref(), Some(j.generated_name_at(0).as_str()));
+        // The export leaves the name out again, so it round-trips unchanged.
+        let out = crate::render_yaml::render_yaml_export(&def).expect("export");
+        assert!(!out.contains("SYS_RELATIONSHIP"), "{out}");
+        assert!(!out.contains("generated_name"), "{out}");
+        let back = SemanticViewDefinition::from_yaml_with_size_cap("v", &out).expect("re-import");
+        assert_eq!(back.joins, def.joins);
+    }
+
+    /// An LOD fact or dimension has no `source_table` (its DDL form has no
+    /// table prefix), and the YAML import takes it and round-trips it (review
+    /// of #368: the import refused every one). A plain member still needs one.
+    #[test]
+    fn yaml_lod_members_have_no_source_table() {
+        let yaml = "tables:\n  - alias: o\n    table: orders\n    pk_columns: [id]\n  \
+             - alias: c\n    table: customers\n    pk_columns: [id]\n\
+             joins:\n  - name: oc\n    from_alias: o\n    table: c\n    fk_columns: [customer_id]\n\
+             facts:\n  - name: opc\n    expr: COUNT(o.id) FIXED DIMENSIONS (c.region)\n\
+             dimensions:\n  - name: region\n    expr: c.region\n    source_table: c\n  \
+             - name: obr\n    expr: COUNT(o.id) FIXED DIMENSIONS (c.region)\n\
+             metrics:\n  - name: avg_opc\n    expr: AVG(opc)\n";
+        let def = SemanticViewDefinition::from_yaml_with_size_cap("v", yaml).expect("accepted");
+        assert_eq!(def.facts[0].source_table, None);
+        let out = crate::render_yaml::render_yaml_export(&def).expect("export");
+        let back = SemanticViewDefinition::from_yaml_with_size_cap("v", &out).expect("re-import");
+        assert_eq!(back.facts, def.facts);
+        assert_eq!(back.dimensions, def.dimensions);
+        let plain = yaml.replace(
+            "expr: COUNT(o.id) FIXED DIMENSIONS (c.region)\n\ndimensions",
+            "expr: o.id\ndimensions",
+        );
+        let plain = plain.replacen(
+            "expr: COUNT(o.id) FIXED DIMENSIONS (c.region)\n",
+            "expr: o.id\n",
+            1,
+        );
+        let e = yaml_err(&plain);
+        assert!(e.contains("fact 'opc' has no source_table"), "{e}");
+    }
+
+    /// A parsed definition serialized with serde (as `fuzz_yaml_parse` does)
+    /// and parsed again is unchanged: a generated name written back with its
+    /// flag is still recognised as generated (fuzz crash on PR #358).
+    #[test]
+    fn yaml_serde_round_trip_keeps_a_generated_name() {
+        let yaml = "tables:\n  - alias: o\n    table: orders\n    pk_columns: [id]\n  \
+             - alias: c\n    table: customers\n    pk_columns: [id]\n\
+             joins:\n  - from_alias: o\n    table: c\n    fk_columns: [customer_id]\n\
+             dimensions:\n  - name: region\n    expr: c.region\n    source_table: c\n\
+             metrics:\n  - name: total\n    expr: sum(o.amount)\n    source_table: o\n";
+        let def = SemanticViewDefinition::from_yaml("v", yaml).expect("accepted");
+        let out = yaml_serde::to_string(&def).expect("serialize");
+        let back = SemanticViewDefinition::from_yaml("v", &out).expect("re-parse");
+        assert_eq!(back, def);
+    }
+
+    /// A body flag on a name that is not this entry's generated name is
+    /// ignored: the name is kept as a written one (and gets the name checks).
+    #[test]
+    fn yaml_generated_flag_on_another_entrys_generated_name_is_ignored() {
+        let mut j = Join {
+            table: "c".into(),
+            from_alias: "o".into(),
+            fk_columns: vec!["customer_id".into()],
+            ..Join::default()
+        };
+        let other = j.generated_name_at(1);
+        j.name = Some(other.clone());
+        let yaml = format!(
+            "tables:\n  - alias: o\n    table: orders\n    pk_columns: [id]\n  \
+             - alias: c\n    table: customers\n    pk_columns: [id]\n\
+             joins:\n  - name: \"{other}\"\n    generated_name: true\n    from_alias: o\n    \
+             table: c\n    fk_columns: [customer_id]\n\
+             dimensions:\n  - name: region\n    expr: c.region\n    source_table: c\n\
              metrics:\n  - name: total\n    expr: sum(o.amount)\n    source_table: o\n"
         );
-        let e = yaml_err(&yaml);
-        assert!(
-            e.contains("relationship") && e.contains("name"),
-            "the error must name the missing relationship name: {e}"
-        );
+        let def = SemanticViewDefinition::from_yaml("v", &yaml).expect("accepted");
+        assert!(!def.joins[0].generated_name);
+        assert_eq!(def.joins[0].name.as_deref(), Some(other.as_str()));
     }
 
     #[test]
@@ -3264,11 +3480,116 @@ mod tests {
         }
     }
 
-    /// v0.18.0 stores constructs a v1 reader misreads (variables, same-table
-    /// metric references, query-defined tables), so the stamp moved to 2.
+    /// Each release that stores constructs an older reader misreads moves the
+    /// newest format: 2 in v0.18.0, 3 for ASOF and range relationships, 4 for
+    /// cross-table dimension references.
     #[test]
-    fn current_schema_version_is_two() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 3);
+    fn current_schema_version_is_four() {
+        assert_eq!(CURRENT_SCHEMA_VERSION, 4);
+    }
+
+    /// A dimension written as another table's dimension needs format 4: a
+    /// format-3 reader reads it as that table's column.
+    #[test]
+    fn required_schema_version_is_four_with_a_dimension_reference() {
+        let yaml = "
+tables:
+  - alias: o
+    table: orders
+    pk_columns: [id]
+  - alias: c
+    table: customers
+    pk_columns: [id]
+joins:
+  - name: oc
+    from_alias: o
+    table: c
+    fk_columns: [cid]
+dimensions:
+  - name: region
+    expr: c.region
+    source_table: c
+  - name: o_region
+    expr: c.region
+    source_table: o
+metrics:
+  - name: total
+    expr: SUM(o.amount)
+    source_table: o
+";
+        let mut def = format_test_def(yaml);
+        assert_eq!(def.required_schema_version(), 4);
+        def.dimensions[1].expr = "o.region".into();
+        assert_eq!(def.required_schema_version(), 1);
+    }
+
+    /// Phase 8.4: so does a many-to-many relationship: a format-3 reader
+    /// cannot read its cardinality.
+    #[test]
+    fn required_schema_version_is_four_with_a_many_to_many_relationship() {
+        let yaml = "
+tables:
+  - alias: o
+    table: orders
+    pk_columns: [id]
+  - alias: p
+    table: promotions
+joins:
+  - name: op
+    from_alias: o
+    table: p
+    fk_columns: [code]
+    ref_columns: [code]
+    cardinality: ManyToMany
+dimensions:
+  - name: region
+    expr: o.region
+    source_table: o
+metrics:
+  - name: total
+    expr: SUM(o.amount)
+    source_table: o
+";
+        let mut def = format_test_def(yaml);
+        assert_eq!(def.required_schema_version(), 4);
+        def.joins[0].cardinality = Cardinality::ManyToOne;
+        assert_eq!(def.required_schema_version(), 1);
+    }
+
+    /// Phase 8.3: so does a window fact written over another table's
+    /// dimension; a plain fact holds no reference.
+    #[test]
+    fn required_schema_version_is_four_with_a_window_facts_dimension_reference() {
+        let yaml = "
+tables:
+  - alias: o
+    table: orders
+    pk_columns: [id]
+  - alias: c
+    table: customers
+    pk_columns: [id]
+joins:
+  - name: oc
+    from_alias: o
+    table: c
+    fk_columns: [cid]
+dimensions:
+  - name: region
+    expr: c.region
+    source_table: c
+facts:
+  - name: by_region
+    expr: SUM(o.amount) OVER (PARTITION BY c.region)
+    source_table: o
+metrics:
+  - name: total
+    expr: SUM(o.amount)
+    source_table: o
+";
+        let mut def = format_test_def(yaml);
+        assert_eq!(def.required_schema_version(), 4);
+        def.facts[0].expr = "SUM(o.amount) OVER (PARTITION BY o.cid)".into();
+        assert_eq!(def.required_schema_version(), 1);
     }
 
     /// A definition from YAML, for the storage-format tests below.
@@ -3463,7 +3784,7 @@ metrics:
             "metrics": [{"name": "revenue", "expr": "sum(amount)"}]
         }"#;
         let def = SemanticViewDefinition::from_json("orders", json).unwrap();
-        assert_eq!(def.base_table(), "orders");
+        assert_eq!(def.base_table(), "o");
         assert_eq!(def.dimensions.len(), 1);
         assert_eq!(def.metrics.len(), 1);
         assert!(def.joins.is_empty());
@@ -3648,6 +3969,7 @@ metrics:
             for (variant, expected_json) in [
                 (Cardinality::ManyToOne, r#""ManyToOne""#),
                 (Cardinality::OneToOne, r#""OneToOne""#),
+                (Cardinality::ManyToMany, r#""ManyToMany""#),
             ] {
                 let json = serde_json::to_string(&variant).unwrap();
                 assert_eq!(json, expected_json);
@@ -4549,7 +4871,7 @@ metrics:
         fn minimal_yaml_deserializes() {
             let yaml = "tables:\n  - alias: o\n    table: orders\ndimensions:\n  - name: region\n    expr: region\nmetrics:\n  - name: revenue\n    expr: SUM(amount)\n";
             let def = SemanticViewDefinition::from_yaml("orders", yaml).unwrap();
-            assert_eq!(def.base_table(), "orders");
+            assert_eq!(def.base_table(), "o");
             assert_eq!(def.dimensions.len(), 1);
             assert_eq!(def.dimensions[0].name, "region");
             assert_eq!(def.dimensions[0].expr, "region");

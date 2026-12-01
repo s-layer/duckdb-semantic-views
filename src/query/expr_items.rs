@@ -26,9 +26,14 @@
 //!   around them becomes a derived metric over those metrics and the ones it
 //!   names. An item that is one aggregate is that metric.
 //!
-//! No item holds a subquery, a window function or a prepared statement
-//! parameter, and a private fact or metric cannot be named, as in a query
-//! anywhere else.
+//! No item holds a window function or a prepared statement parameter, and a
+//! private fact or metric cannot be named, as in a query anywhere else.
+//!
+//! A `DIMENSIONS` item may hold uncorrelated subqueries (Phase 8.2b), as in
+//! Snowflake: the expression around them must still read a dimension or fact,
+//! names inside a subquery are its own, and each subquery becomes a CTE ahead
+//! of the expansion ([`LoweredItems::with_ctes`]), so that it cannot see the
+//! query's tables. A `FACTS` or `METRICS` item cannot hold one.
 
 use std::collections::{HashMap, HashSet};
 
@@ -59,9 +64,52 @@ pub struct LoweredItems {
     pub items: RequestItems,
     /// Each added member's name and the item text it stands for, for display.
     pub labels: Vec<(String, String)>,
+    /// `__sv_sqdN AS (<subquery>)`, one per subquery of a `DIMENSIONS` item,
+    /// in order: the expansion goes after them ([`with_ctes`](Self::with_ctes)).
+    pub ctes: Vec<String>,
+}
+
+/// `sql` with `ctes` ahead of it: merged into its own `WITH` when it has one,
+/// so they come first.
+fn prepend_ctes(sql: &str, ctes: &[String]) -> String {
+    if ctes.is_empty() {
+        return sql.to_string();
+    }
+    let ours = ctes.join(",\n");
+    match sql.strip_prefix("WITH ") {
+        Some(rest) => format!("WITH {ours},\n{rest}"),
+        None => format!("WITH {ours}\n{sql}"),
+    }
 }
 
 impl LoweredItems {
+    /// `sql`, an expansion of the lowered request, with the subqueries of its
+    /// `DIMENSIONS` items ahead of it as CTEs: merged into its own `WITH` when
+    /// it has one, so they come first.
+    #[must_use]
+    pub fn with_ctes(&self, sql: &str) -> String {
+        prepend_ctes(sql, &self.ctes)
+    }
+
+    /// [`with_ctes`](Self::with_ctes), with each CTE's body a placeholder
+    /// (`SELECT NULL`), for the shim's isolated bind (`fence`). A subquery of
+    /// an item is the caller's text, as one of `where_clause` is, and may read
+    /// the caller's CTEs and outer row (TECH-DEBT #107), which the isolated
+    /// bind does not have. That bind checks the members around it, which the
+    /// placeholder leaves as they are: a subquery an item can hold returns one
+    /// column (`IN`, `ANY`, a scalar subquery) or none that matters
+    /// (`EXISTS`).
+    #[must_use]
+    pub fn with_fenced_ctes(&self, sql: &str) -> String {
+        let placeholders: Vec<String> = self
+            .ctes
+            .iter()
+            .filter_map(|cte| cte.split_once(" AS ("))
+            .map(|(name, _)| format!("{name} AS (SELECT NULL)"))
+            .collect();
+        prepend_ctes(sql, &placeholders)
+    }
+
     /// `message` with each added member's name, quoted as the expansion's
     /// errors quote a member (`'__sv_expr_1'`), replaced by the item it
     /// stands for, so an error about an expression item names what was
@@ -149,6 +197,8 @@ pub fn lower_expression_items(
         added: Added::default(),
         taken: index.names.clone(),
         labels: Vec::new(),
+        ctes: Vec::new(),
+        window_dims: std::cell::RefCell::new(Vec::new()),
     };
     for (group, list) in [
         (Group::Dimensions, &mut items.dimensions),
@@ -178,7 +228,24 @@ pub fn lower_expression_items(
             };
         }
     }
-    let Lowering { added, labels, .. } = lowering;
+    let Lowering {
+        mut added,
+        labels,
+        ctes,
+        window_dims,
+        ..
+    } = lowering;
+    for i in window_dims.into_inner() {
+        let d = &def.dimensions[i];
+        added.facts.push(Fact {
+            name: window_twin_name(&index, i),
+            expr: d.expr.clone(),
+            source_table: d.source_table.clone(),
+            output_type: d.output_type.clone(),
+            access: AccessModifier::Private,
+            ..Fact::default()
+        });
+    }
     let def = (!labels.is_empty()).then(|| {
         let mut def = def.clone();
         def.dimensions.extend(added.dimensions);
@@ -186,7 +253,12 @@ pub fn lower_expression_items(
         def.metrics.extend(added.metrics);
         def
     });
-    Ok(LoweredItems { def, items, labels })
+    Ok(LoweredItems {
+        def,
+        items,
+        labels,
+        ctes,
+    })
 }
 
 /// The column name of a fact named in `DIMENSIONS`, or `None` for any other
@@ -294,10 +366,13 @@ impl<'a> MemberIndex<'a> {
             index.names.insert(normalize_ident_part(name));
             let mut keys = vec![normalize_ident_part(name)];
             // A member declared without a table is on the base table, so
-            // `<base>.<name>` names it, as it does as a plain item.
-            let table = table
-                .as_deref()
-                .or_else(|| def.tables.first().map(|t| t.alias.as_str()));
+            // `<base>.<name>` names it, as it does as a plain item. Not an LOD
+            // fact or dimension (Phase 8.5), which is named without a table.
+            let table = table.as_deref().or_else(|| {
+                (!member.is_lod())
+                    .then(|| def.tables.first().map(|t| t.alias.as_str()))
+                    .flatten()
+            });
             if let Some(t) = table {
                 keys.push(normalize_ident_part(&format!("{t}.{name}")));
             }
@@ -371,6 +446,25 @@ struct Lowering<'d, 'i> {
     added: Added,
     taken: HashSet<String>,
     labels: Vec<(String, String)>,
+    /// The CTEs the subqueries of `DIMENSIONS` items became.
+    ctes: Vec<String>,
+    /// Phase 8.3: the window dimensions an item reads, as indices into
+    /// `def.dimensions`. Each is read through a private fact twin
+    /// ([`window_twin_name`]) rather than pasted as its expression, so the
+    /// expansion computes it over its table before the query, as it does the
+    /// dimension itself (`expand::window_members`), also inside an aggregate.
+    window_dims: std::cell::RefCell<Vec<usize>>,
+}
+
+/// The private fact twin a window dimension `index` is read through in an
+/// expression item: `__sv_wdim_<index>`, with `_` appended while it would
+/// match a member the view declares.
+fn window_twin_name(index: &MemberIndex<'_>, i: usize) -> String {
+    let mut name = format!("__sv_wdim_{i}");
+    while index.names.contains(&normalize_ident_part(&name)) {
+        name.push('_');
+    }
+    name
 }
 
 /// What one reference in an expression item names.
@@ -392,6 +486,18 @@ impl<'d> Lowering<'d, '_> {
     /// name.
     fn lower(&mut self, group: Group, text: &str) -> Result<String, ItemError> {
         check_one_expression(text)?;
+        let spans = subquery_spans(text);
+        if !spans.is_empty() && group != Group::Dimensions {
+            let kind = if group == Group::Metrics {
+                "METRICS"
+            } else {
+                "FACTS"
+            };
+            return Err(invalid(format!(
+                "'{text}' in {kind} holds a subquery; only a DIMENSIONS item or the WHERE \
+                 clause can"
+            )));
+        }
         check_calls(text)?;
         if group == Group::Metrics {
             return self.lower_metric(text);
@@ -402,6 +508,10 @@ impl<'d> Lowering<'d, '_> {
             "FACTS"
         };
         for head in scan_function_heads(text) {
+            // A subquery's calls are its own (Phase 8.2b).
+            if inside(&spans, head.start, head.end) {
+                continue;
+            }
             if call_is_windowed(text, &head) {
                 return Err(window_refused(text));
             }
@@ -412,7 +522,16 @@ impl<'d> Lowering<'d, '_> {
                 )));
             }
         }
-        let (expr, table) = self.row_level(text, kind, 0..text.len())?;
+        // Only the subqueries written in the item are hoisted, before its
+        // members are written out: a subquery in a dimension's stored
+        // expression stays where the view put it, pinned to the view's schema
+        // and correlated with its table as written.
+        let scanned = if group == Group::Dimensions {
+            self.hoist_subqueries(text)
+        } else {
+            text.to_string()
+        };
+        let (expr, table) = self.row_level(&scanned, text, kind, 0..scanned.len())?;
         let name = self.fresh_name();
         let source_table = self.source_table(&table);
         let expr = format!("({expr})");
@@ -434,9 +553,48 @@ impl<'d> Lowering<'d, '_> {
         Ok(name)
     }
 
+    /// An ad-hoc metric that reads an LOD fact or dimension (Phase 8.5):
+    /// stored as written, as an unprefixed metric `expand::lod` lowers.
+    fn lower_lod_metric(&mut self, text: &str) -> Result<String, ItemError> {
+        // Its other names are checked as on the plain path: a private
+        // member is refused, and so is a name that is no member of the
+        // view, unless it is no column at all.
+        let mut out = Splice::new(text);
+        let lambdas = lambda_scopes(text);
+        for r in scan_references(text) {
+            if is_local_name(text, &r, &lambdas) {
+                continue;
+            }
+            if let Resolved::Unknown = self.resolve(&r, true)? {
+                if let Some(call) = self.refuse_undeclared(text, &r, text)? {
+                    out.replace(r.start..r.end, call);
+                }
+            }
+        }
+        let name = self.fresh_name();
+        self.added.metrics.push(Metric {
+            name: name.clone(),
+            expr: out.finish(),
+            source_table: None,
+            ..Metric::default()
+        });
+        Ok(name)
+    }
+
     /// A `METRICS` item: each aggregate becomes a metric, and the rest a
     /// derived metric over them.
     fn lower_metric(&mut self, text: &str) -> Result<String, ItemError> {
+        // Phase 8.5: an aggregate of an LOD fact or dimension (`AVG(
+        // orders_per_customer)`, fixture 11 L29) is an LOD metric, read as
+        // the view's own are (`expand::lod`), which also checks its rules.
+        let lod_keys = crate::graph::lod::lod_member_keys(self.def);
+        if !lod_keys.is_empty()
+            && scan_references(text)
+                .iter()
+                .any(|r| r.is_bare() && lod_keys.contains(&r.key()))
+        {
+            return self.lower_lod_metric(text);
+        }
         let mut aggregates: Vec<std::ops::Range<usize>> = Vec::new();
         for head in scan_function_heads(text) {
             if call_is_windowed(text, &head) {
@@ -452,7 +610,7 @@ impl<'d> Lowering<'d, '_> {
         }
         let mut bases: Vec<String> = Vec::with_capacity(aggregates.len());
         for span in &aggregates {
-            let (expr, table) = self.row_level(text, AD_HOC_AGGREGATE, span.clone())?;
+            let (expr, table) = self.row_level(text, text, AD_HOC_AGGREGATE, span.clone())?;
             let name = self.fresh_name();
             self.added.metrics.push(Metric {
                 name: name.clone(),
@@ -525,11 +683,15 @@ impl<'d> Lowering<'d, '_> {
     }
 
     /// `text[span]` with each dimension written as its expression and each
-    /// fact as its qualified name, and the one table they belong to. `what`
-    /// names the expression in errors.
+    /// fact as its qualified name, and the one table they belong to. Errors
+    /// name the item as written, `item`, and the expression as `what`. `text`
+    /// can differ from `item` only in its subqueries (Phase 8.2b: a
+    /// `DIMENSIONS` item's are hoisted first), which are not scanned.
+    #[allow(clippy::too_many_lines)]
     fn row_level(
         &self,
         text: &str,
+        item: &str,
         what: &str,
         span: std::ops::Range<usize>,
     ) -> Result<(String, String), ItemError> {
@@ -537,22 +699,32 @@ impl<'d> Lowering<'d, '_> {
         let mut out = Splice::new(part);
         let mut table: Option<(String, String)> = None;
         let lambdas = lambda_scopes(part);
+        // A name inside a subquery is the subquery's own column (Phase 8.2b).
+        let spans = subquery_spans(part);
         for r in scan_references(part) {
-            if is_local_name(part, &r, &lambdas) {
+            if is_local_name(part, &r, &lambdas) || inside(&spans, r.start, r.end) {
                 continue;
             }
             let (member, member_table, field_at) = match self.resolve(&r, false)? {
+                Resolved::RowLevel(member, _, _) if member.is_lod() => {
+                    return Err(invalid(format!(
+                        "'{}' in '{item}' is an LOD {}; an expression item cannot read one \
+                         as a row-level value. Name it on its own, or aggregate it in METRICS",
+                        r.raw,
+                        member.kind()
+                    )));
+                }
                 Resolved::RowLevel(member, member_table, field_at) => {
                     (member, member_table, field_at)
                 }
                 Resolved::Metric(m) => {
                     return Err(invalid(format!(
-                        "'{}' in '{text}' is a metric; {what} can only use dimensions and facts",
+                        "'{}' in '{item}' is a metric; {what} can only use dimensions and facts",
                         m.name
                     )));
                 }
                 Resolved::Unknown => {
-                    if let Some(call) = self.refuse_undeclared(part, &r, text)? {
+                    if let Some(call) = self.refuse_undeclared(part, &r, item)? {
                         out.replace(r.start..r.end, call);
                     }
                     continue;
@@ -561,7 +733,7 @@ impl<'d> Lowering<'d, '_> {
             match &table {
                 Some((t, first)) if *t != member_table => {
                     return Err(invalid(format!(
-                        "'{text}' uses '{first}' and '{}', which belong to different tables; \
+                        "'{item}' uses '{first}' and '{}', which belong to different tables; \
                          the dimensions and facts of {what} must belong to one table",
                         r.raw
                     )));
@@ -569,7 +741,30 @@ impl<'d> Lowering<'d, '_> {
                 Some(_) => {}
                 None => table = Some((member_table.clone(), r.raw.to_string())),
             }
+            let window = match member {
+                Member::Dimension(d) if crate::expr_tokens::has_window_call(&d.expr) => {
+                    self.def.dimensions.iter().position(|x| std::ptr::eq(x, d))
+                }
+                _ => None,
+            };
             let replacement = match member {
+                Member::Dimension(d) if window.is_some() => {
+                    let i = window.unwrap_or_default();
+                    let mut seen = self.window_dims.borrow_mut();
+                    if !seen.contains(&i) {
+                        seen.push(i);
+                    }
+                    let name = quote_ident(&window_twin_name(self.index, i));
+                    let name = match &d.source_table {
+                        Some(t) => format!("{}.{name}", quote_stored_ident(t)),
+                        None => name,
+                    };
+                    if field_at < r.raw.len() {
+                        format!("({name})")
+                    } else {
+                        name
+                    }
+                }
                 Member::Dimension(d) => format!("({})", d.expr),
                 // A fact by its name, qualified when it has a table, as fact
                 // inlining keys it, and in brackets when a field path follows,
@@ -603,7 +798,7 @@ impl<'d> Lowering<'d, '_> {
                 ""
             };
             return Err(invalid(format!(
-                "'{text}' refers to no dimension or fact; {what} must use at least one{hint}"
+                "'{item}' refers to no dimension or fact; {what} must use at least one{hint}"
             )));
         };
         Ok((out.finish(), table))
@@ -714,6 +909,33 @@ impl<'d> Lowering<'d, '_> {
             .map(|t| t.alias.clone())
     }
 
+    /// `expr` with each subquery moved out into a CTE of the query
+    /// (`__sv_sqdN`, numbered across the request's items; the shim reads a
+    /// CTE named `__sv_sq...` as the caller's own text, which resolves in the
+    /// caller's query and may read the view itself), so that it is
+    /// uncorrelated, as in Snowflake and as the WHERE clause's subqueries are
+    /// (`expand::where_clause::hoist_subqueries`): a CTE ahead of the
+    /// expansion sees none of the query's tables, so a name the subquery's own
+    /// tables lack is "not found" rather than a raw column of the view.
+    /// `expr` has no comments and its brackets pair up
+    /// ([`check_one_expression`]).
+    fn hoist_subqueries(&mut self, expr: &str) -> String {
+        let mut out = String::with_capacity(expr.len());
+        let mut copied = 0;
+        for (start, end) in subquery_spans(expr) {
+            let name = format!("__sv_sqd{}", self.ctes.len());
+            self.ctes
+                .push(format!("{name} AS ({})", &expr[start + 1..end - 1]));
+            out.push_str(&expr[copied..start]);
+            out.push_str("(SELECT * FROM ");
+            out.push_str(&name);
+            out.push(')');
+            copied = end;
+        }
+        out.push_str(&expr[copied..]);
+        out
+    }
+
     /// A member name no declared or added member has.
     fn fresh_name(&mut self) -> String {
         let mut n = 1;
@@ -764,11 +986,20 @@ impl Member<'_> {
             Self::Metric(_) => "metric",
         }
     }
+
+    /// Phase 8.5: an LOD fact or dimension.
+    fn is_lod(&self) -> bool {
+        match self {
+            Self::Dimension(d) => crate::graph::lod::is_lod_dimension(d),
+            Self::Fact(f) => crate::graph::lod::is_lod_fact(f),
+            Self::Metric(_) => false,
+        }
+    }
 }
 
 /// Refuse what cannot be one expression of a query's select list: a `;`, a
-/// top-level `,`, a bracket that does not pair up by kind, an unclosed quote,
-/// a parameter or a subquery.
+/// top-level `,`, a bracket that does not pair up by kind, an unclosed quote
+/// or a parameter (inside a subquery too).
 fn check_one_expression(text: &str) -> Result<(), ItemError> {
     if has_statement_separator(text) {
         return Err(invalid(format!(
@@ -824,12 +1055,12 @@ fn check_one_expression(text: &str) -> Result<(), ItemError> {
              WHERE clause"
         )));
     }
-    if !subquery_spans(text).is_empty() {
-        return Err(invalid(format!(
-            "'{text}' holds a subquery; a query item cannot, only the WHERE clause can"
-        )));
-    }
     Ok(())
+}
+
+/// Whether `start..end` lies inside one of `spans`.
+fn inside(spans: &[(usize, usize)], start: usize, end: usize) -> bool {
+    spans.iter().any(|&(s, e)| start >= s && end <= e)
 }
 
 /// The SQL value functions `DuckDB` calls without parentheses, and the call
@@ -906,7 +1137,105 @@ pub(crate) fn lambda_scopes(text: &str) -> Vec<LambdaScope> {
             }
         }
     }
+    out.extend(comprehension_scopes(text, &refs));
     out
+}
+
+/// The list comprehensions in `text` (`[x * 2 FOR x IN xs IF x > 1]`), each
+/// as the scopes of its `FOR <name> IN` variable: the element expression
+/// and the `FOR <name>`, from the `[` to the `IN`, and the `IF` condition,
+/// from the `IF` to the `]`. The `IN <source>` between them is outside it, as in `DuckDB`'s rewrite
+/// to `list_transform(list_filter(src, x -> c), x -> e)`.
+fn comprehension_scopes(text: &str, refs: &[IdentRef<'_>]) -> Vec<LambdaScope> {
+    /// An open bracket: its kind and position, and for a `[` holding a
+    /// comprehension, the variable, where its `IN` starts, and where its
+    /// `IF` starts if it has one.
+    struct Open {
+        kind: u8,
+        start: usize,
+        comp: Option<(String, usize, Option<usize>)>,
+    }
+    let bytes = text.as_bytes();
+    let mut quotes = crate::util::QuoteState::default();
+    let mut open: Vec<Open> = Vec::new();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let (next, live) = quotes.step(bytes, i);
+        if live {
+            match bytes[i] {
+                b @ (b'(' | b'[' | b'{') => open.push(Open {
+                    kind: b,
+                    start: i,
+                    comp: None,
+                }),
+                b')' | b']' | b'}' => {
+                    if let Some(Open {
+                        kind: b'[',
+                        start,
+                        comp: Some((var, in_at, if_at)),
+                    }) = open.pop()
+                    {
+                        out.push(LambdaScope {
+                            params: vec![var.clone()],
+                            span: start..in_at,
+                        });
+                        if let Some(if_at) = if_at {
+                            out.push(LambdaScope {
+                                params: vec![var],
+                                span: if_at..i + 1,
+                            });
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(Open {
+                        kind: b'[', comp, ..
+                    }) = open.last_mut()
+                    {
+                        match comp {
+                            None => {
+                                if let Some(name) = comprehension_variable(text, refs, i) {
+                                    // The scope runs to the `IN`, so it holds
+                                    // the variable's own `FOR <name>`.
+                                    let in_at = refs
+                                        .iter()
+                                        .find(|r| r.start > i && r.raw.eq_ignore_ascii_case("in"))
+                                        .map_or(i, |r| r.start);
+                                    *comp = Some((name, in_at, None));
+                                }
+                            }
+                            Some((_, _, if_at @ None)) => {
+                                let is_if = refs
+                                    .iter()
+                                    .any(|r| r.start == i && r.raw.eq_ignore_ascii_case("if"));
+                                if is_if {
+                                    *if_at = Some(i);
+                                }
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+            }
+        }
+        i = next;
+    }
+    out
+}
+
+/// The variable of a comprehension's `FOR <name> IN` starting at byte `at`
+/// of `text`, if a bare `FOR` starts there.
+fn comprehension_variable(text: &str, refs: &[IdentRef<'_>], at: usize) -> Option<String> {
+    let kw = refs.iter().find(|r| r.start == at)?;
+    if !kw.raw.eq_ignore_ascii_case("for") {
+        return None;
+    }
+    let from = skip_spaces(text.as_bytes(), kw.end);
+    let var = refs.iter().find(|r| r.start == from && r.is_bare())?;
+    word_after(text, var.end)
+        .eq_ignore_ascii_case("in")
+        .then(|| var.key())
 }
 
 /// Whether the name or call head `r` starts with a parameter of a lambda it
@@ -1020,6 +1349,27 @@ pub(crate) fn is_not_a_column(text: &str, r: &IdentRef<'_>) -> bool {
         })
         || ((word == "first" || word == "last")
             && word_before(text, r.start).eq_ignore_ascii_case("nulls"))
+        || (word == "within" && word_after(text, r.end).eq_ignore_ascii_case("group"))
+        || ((word == "ignore" || word == "respect")
+            && word_after(text, r.end).eq_ignore_ascii_case("nulls")
+            && !matches!(
+                word_after(text, nulls_end(text, r.end))
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "first" | "last"
+            ))
+}
+
+/// The byte just past the word that follows byte `from` of `text`
+/// (spaces skipped), or `from` when no word follows.
+fn nulls_end(text: &str, from: usize) -> usize {
+    let bytes = text.as_bytes();
+    let start = skip_spaces(bytes, from);
+    let len = text[start..]
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    start + len
 }
 
 /// Refuse the calls in `text` that read columns other than through the names
@@ -1029,7 +1379,11 @@ pub(crate) fn is_not_a_column(text: &str, r: &IdentRef<'_>) -> bool {
 /// call is refused with it; a method call on a lambda's parameter is kept.
 fn check_calls(text: &str) -> Result<(), ItemError> {
     let lambdas = lambda_scopes(text);
+    let spans = subquery_spans(text);
     for head in scan_function_heads(text) {
+        if inside(&spans, head.start, head.end) {
+            continue;
+        }
         let last = head.last_part_key();
         if last == "columns" {
             return Err(invalid(format!(
@@ -1166,6 +1520,56 @@ mod tests {
             .iter()
             .map(|m| (m.name.clone(), m.expr.clone(), m.source_table.clone()))
             .collect()
+    }
+
+    /// An ad-hoc metric over an LOD fact still refuses a private member and
+    /// an undeclared column in its other parts (review of #368: the LOD
+    /// branch returned before either check).
+    #[test]
+    fn an_lod_metric_item_still_refuses_private_and_undeclared_names() {
+        let mut d = def();
+        d.facts.push(Fact {
+            name: "opc".into(),
+            expr: "COUNT(o.id) FIXED DIMENSIONS (c.name)".into(),
+            ..Default::default()
+        });
+        d.facts.push(Fact {
+            name: "plod".into(),
+            expr: "SUM(o.amount) FIXED DIMENSIONS (c.name)".into(),
+            access: AccessModifier::Private,
+            ..Default::default()
+        });
+        let run = |metric: &str| {
+            lower_expression_items(
+                "v",
+                &d,
+                items(&[], &[metric], &[]),
+                &Substitution::default(),
+            )
+            .map(|_| ())
+            .map_err(|e| match e {
+                ItemError::Invalid(message) => message,
+                ItemError::Expand(e) => e.to_string(),
+            })
+        };
+        let refusals = [
+            ("MAX(plod)", "private"),
+            ("AVG(opc) + SUM(secret)", "private"),
+            ("AVG(opc) + hidden", "private"),
+            (
+                "AVG(opc) + SUM(o.undeclared)",
+                "is not a dimension, fact or metric",
+            ),
+        ];
+        // Each case reports on its own, so one red doesn't hide another.
+        let wrong: Vec<_> = refusals
+            .iter()
+            .filter(|(m, want)| !run(m).is_err_and(|e| e.contains(want)))
+            .map(|(m, _)| *m)
+            .collect();
+        assert!(wrong.is_empty(), "not refused as expected: {wrong:?}");
+        run("AVG(opc) + SUM(amount)").unwrap();
+        run("AVG(opc) + revenue").unwrap();
     }
 
     #[test]
@@ -1784,11 +2188,163 @@ mod tests {
             ("upper((region)", "never closed"),
             ("region || 'x", "quote that is never closed"),
             ("region = $1", "parameter $1"),
-            ("region IN (SELECT 1)", "subquery"),
+            ("region IN (SELECT r FROM t WHERE k = $1)", "parameter $1"),
         ] {
             let msg = refused(&[item], &[], &[]);
             assert!(msg.contains(expected), "{item}: {msg}");
         }
+    }
+
+    // Phase 8.2b (Snowflake parity): a `DIMENSIONS` item may hold an
+    // uncorrelated subquery, as long as the expression around it reads a
+    // dimension or fact. Each subquery becomes a CTE ahead of the expansion,
+    // as the WHERE clause's do, so it cannot see the query's tables.
+
+    #[test]
+    fn a_subquery_in_a_dimension_item_becomes_a_cte() {
+        let lowered = lower(&["region IN (SELECT r FROM regions) AS known"], &[], &[]);
+        let d = added_dimension(&lowered);
+        assert_eq!(d.expr, "((upper(o.region)) IN (SELECT * FROM __sv_sqd0))");
+        assert_eq!(d.source_table.as_deref(), Some("o"));
+        assert_eq!(lowered.ctes, ["__sv_sqd0 AS (SELECT r FROM regions)"]);
+        assert_eq!(
+            lowered.with_ctes("SELECT 1"),
+            "WITH __sv_sqd0 AS (SELECT r FROM regions)\nSELECT 1"
+        );
+        assert_eq!(
+            lowered.with_fenced_ctes("SELECT 1"),
+            "WITH __sv_sqd0 AS (SELECT NULL)\nSELECT 1"
+        );
+        assert_eq!(
+            lowered.with_ctes("WITH __sv_sq0 AS (SELECT 2)\nSELECT 1"),
+            "WITH __sv_sqd0 AS (SELECT r FROM regions),\n__sv_sq0 AS (SELECT 2)\nSELECT 1"
+        );
+    }
+
+    #[test]
+    fn a_name_inside_a_dimension_subquery_is_the_subquerys_own() {
+        // `region`, `name` (a dimension on `c`) and `secret` (a private fact)
+        // inside the subquery are its own columns: none is substituted,
+        // refused or taken for the item's table.
+        let lowered = lower(
+            &["region IN (SELECT region FROM t WHERE name = secret AND nope > 0)"],
+            &[],
+            &[],
+        );
+        let d = added_dimension(&lowered);
+        assert_eq!(d.expr, "((upper(o.region)) IN (SELECT * FROM __sv_sqd0))");
+        assert_eq!(d.source_table.as_deref(), Some("o"));
+        assert_eq!(
+            lowered.ctes,
+            ["__sv_sqd0 AS (SELECT region FROM t WHERE name = secret AND nope > 0)"]
+        );
+    }
+
+    #[test]
+    fn an_aggregate_or_window_inside_a_dimension_subquery_is_the_subquerys_own() {
+        // A window outside the subquery is still the item's, and refused.
+        let msg = refused(
+            &["CASE WHEN name = (SELECT max(n) FROM t) THEN 1 ELSE row_number() OVER () END"],
+            &[],
+            &[],
+        );
+        assert!(msg.contains("window function"), "{msg}");
+        let lowered = lower(
+            &["name || (SELECT max(n) OVER () FROM t LIMIT 1)"],
+            &[],
+            &[],
+        );
+        let d = added_dimension(&lowered);
+        assert_eq!(d.expr, "((c.name) || (SELECT * FROM __sv_sqd0))");
+        assert_eq!(d.source_table.as_deref(), Some("c"));
+        assert_eq!(
+            lowered.ctes,
+            ["__sv_sqd0 AS (SELECT max(n) OVER () FROM t LIMIT 1)"]
+        );
+    }
+
+    /// Review of #363: a subquery in a dimension's stored expression is the
+    /// view's, pinned to its schema and correlated with its table as written,
+    /// so only the item's own subqueries are hoisted.
+    #[test]
+    fn a_subquery_in_a_stored_dimension_stays_in_place() {
+        let mut def = def();
+        def.dimensions.push(dim(
+            "o",
+            "n_same",
+            "(SELECT count(*) FROM o2 WHERE o2.k = o.k)",
+        ));
+        let lowered = lower_expression_items(
+            "v",
+            &def,
+            items(&["n_same > 1 AND region IN (SELECT r FROM t)"], &[], &[]),
+            &Substitution::default(),
+        )
+        .unwrap();
+        let d = lowered.def.as_ref().unwrap().dimensions.last().unwrap();
+        assert_eq!(
+            d.expr,
+            "(((SELECT count(*) FROM o2 WHERE o2.k = o.k)) > 1 AND (upper(o.region)) IN \
+             (SELECT * FROM __sv_sqd0))"
+        );
+        assert_eq!(lowered.ctes, ["__sv_sqd0 AS (SELECT r FROM t)"]);
+    }
+
+    #[test]
+    fn each_subquery_of_each_dimension_item_gets_its_own_cte() {
+        let lowered = lower(
+            &[
+                "region IN (SELECT r FROM a) OR region IN (SELECT r FROM b)",
+                "name || (FROM c SELECT max(n))",
+            ],
+            &[],
+            &[],
+        );
+        let added = &lowered.def.as_ref().unwrap().dimensions[def().dimensions.len()..];
+        let exprs: Vec<_> = added.iter().map(|d| d.expr.as_str()).collect();
+        assert_eq!(
+            exprs,
+            [
+                "((upper(o.region)) IN (SELECT * FROM __sv_sqd0) OR (upper(o.region)) IN \
+                 (SELECT * FROM __sv_sqd1))",
+                "((c.name) || (SELECT * FROM __sv_sqd2))",
+            ]
+        );
+        assert_eq!(
+            lowered.ctes,
+            [
+                "__sv_sqd0 AS (SELECT r FROM a)",
+                "__sv_sqd1 AS (SELECT r FROM b)",
+                "__sv_sqd2 AS (FROM c SELECT max(n))",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dimension_item_that_is_only_a_subquery_is_refused() {
+        // Snowflake: "Missing reference to a row-level expression".
+        for item in ["(SELECT max(r) FROM regions)", "1 + (SELECT name FROM t)"] {
+            let msg = refused(&[item], &[], &[]);
+            assert!(
+                msg.contains("refers to no dimension or fact"),
+                "{item}: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_subquery_in_a_facts_or_metrics_item_is_refused() {
+        // Snowflake: "Subqueries are not allowed in fact / metric expressions".
+        let msg = refused(&[], &[], &["amount * (SELECT 2)"]);
+        assert!(msg.contains("subquery") && msg.contains("FACTS"), "{msg}");
+        let msg = refused(&[], &["revenue / (SELECT count(*) FROM t)"], &[]);
+        assert!(msg.contains("subquery") && msg.contains("METRICS"), "{msg}");
+        let msg = refused(
+            &[],
+            &["sum(o.amount) FILTER (WHERE o.amount IN (SELECT 1))"],
+            &[],
+        );
+        assert!(msg.contains("subquery") && msg.contains("METRICS"), "{msg}");
     }
 
     #[test]

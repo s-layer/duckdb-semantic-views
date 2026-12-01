@@ -318,12 +318,18 @@ pub struct FanTrapError {
     pub dimension_table: String,
     pub relationship_name: String,
     /// Phase 7.3 and PR 4c: the fan-out is one the per-grain plan answers once
-    /// per group, but could not for this query (a window metric, an active
-    /// semi-additive metric, a member that names no table, or a metric table
-    /// with no PRIMARY KEY). The message then says so, instead of only
-    /// suggesting the dimension be removed. `false` for a fan-out across an
-    /// ASOF or range relationship, which is never counted that way.
+    /// per group, but could not for this query (an active semi-additive
+    /// metric, a metric table with no PRIMARY KEY, or a hop back across a
+    /// role-played table's relationships). The message then says so, instead
+    /// of only suggesting the dimension be removed. `false` for a fan-out
+    /// across an ASOF or range relationship, which is never counted that way.
     pub counts_once: bool,
+    /// With `counts_once`: the metric of the query that cannot be counted once
+    /// per group, and why, as a clause (`metric 'm' is semi-additive and ...`).
+    /// `None` when no metric explains it (a role-played table on the path).
+    /// v0.19.0 review O2: the message used to name only the first metric that
+    /// fanned, which was often not the one blocking the plan.
+    pub once_blocker: Option<String>,
 }
 
 /// Detail payload for [`ExpandError::ReferencedFactFanTrap`], boxed for the
@@ -461,6 +467,10 @@ pub enum ExpandError {
         dimension_table: String,
         role_playing_table: String,
         available_relationships: Vec<String>,
+        /// The dimension's table references the role-played table (it is
+        /// below it), so reaching it crosses a role and then fans out: no
+        /// `USING` answers it, and the message says so.
+        fans_out: bool,
     },
     /// A fact whose source table is (or is reached only through) a role-playing
     /// table. Facts carry no USING context, so the role is unresolvable
@@ -534,6 +544,29 @@ pub enum ExpandError {
         view_name: String,
         table_a: String,
         table_b: String,
+    },
+    /// A metric is grouped or filtered across a many-to-many relationship, which
+    /// counts each row of its table once per value it matches, and its table
+    /// has no PRIMARY KEY to count the rows by (Snowflake's 010933).
+    ManyToManyWithoutKey {
+        view_name: String,
+        /// What is refused, as `metric 'total'`.
+        subject: String,
+        table: String,
+        /// The member, as `dimension 'channel'`.
+        member: String,
+        relationship: String,
+    },
+    /// Phase 8.5: an LOD expression a query writes breaks a rule `CREATE`
+    /// applies to one the view declares (`graph::lod`), such as an ad-hoc
+    /// aggregate that reads an LOD fact beside another member.
+    LodRule { view_name: String, reason: String },
+    /// Phase 8.5: a query reads an LOD expression and reaches across a
+    /// many-to-many relationship, which Snowflake refuses (010959, fixture
+    /// 11b M16q/c/d).
+    LodAcrossManyToMany {
+        view_name: String,
+        relationship: String,
     },
     /// A query with no metrics names members on two tables that no table
     /// reaches both of by following relationships many-to-one (two children of
@@ -625,6 +658,18 @@ pub enum ExpandError {
         view_name: String,
         metric_name: String,
         inner_metric: String,
+    },
+    /// A query holding a window metric names a metric whose stored name the
+    /// query the window is computed over reads as a different member (or as
+    /// none): a name holding an unquoted `.`, such as `sales.w`, reads as
+    /// member `w` of table `sales`. `CREATE` never stores such a name, but a
+    /// definition handed to `expand()` can hold one. Computing over the other
+    /// member would give another metric's number, or recurse without end when
+    /// it is the window itself (#365).
+    InnerMetricNameMisread {
+        view_name: String,
+        name: String,
+        read_as: Option<String>,
     },
     /// A window metric with its own `USING` over an inner metric on another
     /// table, or a derived one. The window's `USING` names relationships from
@@ -797,6 +842,7 @@ impl fmt::Display for ExpandError {
                     dimension_table,
                     relationship_name,
                     counts_once,
+                    once_blocker,
                 } = &**detail;
                 write!(
                     f,
@@ -809,13 +855,22 @@ impl fmt::Display for ExpandError {
                      relationship."
                 )?;
                 if *counts_once {
-                    write!(
-                        f,
-                        " A fan-out like this one is counted once per group only for ordinary \
-                         metrics on a table with a PRIMARY KEY: not for a semi-additive metric \
-                         whose NON ADDITIVE BY dimension is not queried, a role-played table, a query with a dimension or filter that names no \
-                         table, or a metric table with no PRIMARY KEY."
-                    )?;
+                    match once_blocker {
+                        Some(blocker) => write!(
+                            f,
+                            " A fan-out like this one is counted once per group only when every \
+                             metric in the query can be, and {blocker}."
+                        )?,
+                        None => write!(
+                            f,
+                            " A fan-out like this one is counted once per group only for \
+                             ordinary metrics on a table with a PRIMARY KEY (not a \
+                             semi-additive metric whose NON ADDITIVE BY dimension is not \
+                             queried, a derived metric over a semi-additive one, nor a \
+                             window metric), and not across a role-played \
+                             table's relationships back toward the table that holds them."
+                        )?,
+                    }
                 }
                 Ok(())
             }
@@ -887,6 +942,28 @@ impl fmt::Display for ExpandError {
                 dimension_table,
                 role_playing_table,
                 available_relationships,
+                fans_out: true,
+            } => {
+                write!(
+                    f,
+                    "semantic view '{view_name}': dimension '{dimension_name}' cannot be \
+                     grouped by here -- its table '{dimension_table}' references the \
+                     role-playing table '{role_playing_table}', so a metric that reaches \
+                     '{role_playing_table}' across one of its relationships [{}] then fans out \
+                     from table '{role_playing_table}' to table '{dimension_table}', which no \
+                     USING changes (Snowflake refuses a role followed by a fan-out too). Query \
+                     it with metrics on '{role_playing_table}' or '{dimension_table}', or use a \
+                     dimension on another table.",
+                    available_relationships.join(", ")
+                )
+            }
+            Self::AmbiguousDescendantPath {
+                view_name,
+                dimension_name,
+                dimension_table,
+                role_playing_table,
+                available_relationships,
+                fans_out: false,
             } => {
                 write!(
                     f,
@@ -1039,6 +1116,37 @@ impl fmt::Display for ExpandError {
                      duplicate the rows returned"
                 )
             }
+            Self::ManyToManyWithoutKey {
+                view_name,
+                subject,
+                table,
+                member,
+                relationship,
+            } => {
+                write!(
+                    f,
+                    "semantic view '{view_name}': {subject} cannot be grouped or filtered \
+                     by {member} across many-to-many relationship '{relationship}': each row of \
+                     table '{table}' is counted once per value it matches, by its key, and table \
+                     '{table}' has no PRIMARY KEY. Declare PRIMARY KEY (cols) for '{table}' in the \
+                     TABLES clause, or leave out the members across the relationship."
+                )
+            }
+            Self::LodRule { view_name, reason } => {
+                write!(f, "semantic view '{view_name}': {reason}")
+            }
+            Self::LodAcrossManyToMany {
+                view_name,
+                relationship,
+            } => {
+                write!(
+                    f,
+                    "semantic view '{view_name}': the query reads an LOD expression and \
+                     reaches across many-to-many relationship '{relationship}'. An LOD \
+                     expression cannot be read across a many-to-many relationship; query it \
+                     without the members on the relationship's far side"
+                )
+            }
             Self::UnrelatedTables {
                 view_name,
                 table_a,
@@ -1101,9 +1209,9 @@ impl fmt::Display for ExpandError {
                     "semantic view '{view_name}': metric '{metric_name}' reaches table \
                      '{member_table}' along the path its USING names ({path}), which this query \
                      cannot follow: only the plan that computes each metric at its own grain \
-                     follows a USING path, and this query does not fit that plan (for example, \
-                     it also holds a member declared on no table). Query the metric with fewer \
-                     members"
+                     follows a USING path, and this query does not fit that plan (a member \
+                     that names no table, which only a view stored before every member had to \
+                     name one can hold). Query the metric with fewer members"
                 )
             }
             Self::WhereClauseReferencesMetric {
@@ -1192,6 +1300,21 @@ impl fmt::Display for ExpandError {
                     "semantic view '{view_name}': window function metric '{metric_name}' is \
                      computed over '{inner_metric}', which is itself a window function metric. \
                      A window metric must be computed over an aggregate metric."
+                )
+            }
+            Self::InnerMetricNameMisread {
+                view_name,
+                name,
+                read_as,
+            } => {
+                let read = read_as
+                    .as_deref()
+                    .map_or_else(|| "no metric".to_string(), |r| format!("metric '{r}'"));
+                write!(
+                    f,
+                    "semantic view '{view_name}': metric '{name}' cannot be computed beside a \
+                     window function metric: its name reads as {read} in the query the window \
+                     is computed over. Rename the metric so its name holds no unquoted '.'."
                 )
             }
             Self::WindowUsingOffItsTable {

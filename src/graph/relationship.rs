@@ -137,13 +137,14 @@ impl RelationshipGraph {
                 let mut seen_names: HashMap<String, &str> = HashMap::new();
                 for j in &joins_from_source {
                     let name = j.name.as_deref().unwrap_or_default();
-                    let key = crate::ident::normalize_ident_part(name);
+                    // The alias's logical value, as `scoped_join_alias` builds it.
+                    let key = crate::ident::fold_ident_value(name);
                     if let Some(first) = seen_names.get(&key) {
                         return Err(format!(
                             "relationships '{first}' and '{name}' to '{node}' would both be \
                              joined as '{}__{key}'; role-playing relationships to one table \
                              need names that differ once quotes are removed and case is folded",
-                            crate::ident::normalize_ident_part(node)
+                            crate::ident::fold_ident_value(node)
                         ));
                     }
                     seen_names.insert(key, name);
@@ -291,7 +292,12 @@ fn validate_fk_references(def: &SemanticViewDefinition) -> Result<(), String> {
             check_range_reference(def, join, end)?;
             continue;
         }
-        if join.fk_columns.is_empty() || join.ref_columns.is_empty() {
+        // Phase 8.4: a many-to-many relationship references columns that
+        // are no key, by definition.
+        if join.fk_columns.is_empty()
+            || join.ref_columns.is_empty()
+            || join.cardinality == crate::model::Cardinality::ManyToMany
+        {
             continue;
         }
         let to_alias_lower = join.table.to_ascii_lowercase();
@@ -301,29 +307,26 @@ fn validate_fk_references(def: &SemanticViewDefinition) -> Result<(), String> {
             .find(|t| t.alias.to_ascii_lowercase() == to_alias_lower);
         let Some(target) = target else { continue };
 
-        let ref_set: HashSet<String> = join
-            .ref_columns
-            .iter()
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-
-        // Check PK
-        let pk_set: HashSet<String> = target
-            .pk_columns
-            .iter()
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        if !pk_set.is_empty() && ref_set == pk_set {
-            continue; // Valid: matches PK
+        // PRIMARY KEY or a UNIQUE key, each column matched as DuckDB matches
+        // identifiers (`id`, `ID` and `"ID"` are one column).
+        if super::cardinality::references_a_key(target, &join.ref_columns) {
+            continue;
         }
-
-        // Check UNIQUE constraints
-        let matches_unique = target.unique_constraints.iter().any(|uc| {
-            let uc_set: HashSet<String> = uc.iter().map(|c| c.to_ascii_lowercase()).collect();
-            ref_set == uc_set
-        });
-        if matches_unique {
-            continue; // Valid: matches a UNIQUE constraint
+        // An ASOF reference picks one row among those its other columns
+        // match, so it is enough for those to be a key (Snowflake fixture 8,
+        // T1c: `REFERENCES o (order_id, ASOF placed_at)` on PRIMARY KEY
+        // (order_id)).
+        if let Some(i) = join.asof {
+            let others: Vec<String> = join
+                .ref_columns
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, c)| c.clone())
+                .collect();
+            if !others.is_empty() && super::cardinality::references_a_key(target, &others) {
+                continue;
+            }
         }
 
         // Neither matches -- build error
@@ -2174,6 +2177,71 @@ mod tests {
             def.joins[0].asof = Some(0);
             let err = validate_fk_references(&def).unwrap_err();
             assert!(err.contains("both an ASOF and a range"), "{err}");
+        }
+
+        fn asof_tables(pk: &[&str]) -> Vec<TableRef> {
+            let table = |alias: &str, name: &str, pk: &[&str]| TableRef {
+                alias: alias.to_string(),
+                table: name.to_string(),
+                definition: None,
+                pk_columns: pk.iter().map(ToString::to_string).collect(),
+                unique_constraints: vec![],
+                comment: None,
+                synonyms: vec![],
+                tags: Vec::new(),
+                distinct_ranges: vec![],
+            };
+            vec![table("n", "notes", &["note_id"]), table("o", "orders", pk)]
+        }
+
+        fn asof_join(ref_columns: &[&str]) -> Join {
+            Join {
+                table: "o".to_string(),
+                from_alias: "n".to_string(),
+                fk_columns: vec!["order_id".to_string(), "noted_at".to_string()],
+                ref_columns: ref_columns.iter().map(ToString::to_string).collect(),
+                name: Some("n_order".to_string()),
+                asof: Some(1),
+                ..Default::default()
+            }
+        }
+
+        /// Snowflake fixture 8, T1c: `n (order_id, noted_at) REFERENCES
+        /// o (order_id, ASOF placed_at)` with `o` keyed on `order_id` alone is
+        /// accepted. The ASOF column picks one row among those the other columns
+        /// match, so those other columns are the key it needs.
+        #[test]
+        fn asof_reference_keyed_without_its_asof_column_passes() {
+            let def = make_fk_ref_def(
+                asof_tables(&["order_id"]),
+                vec![asof_join(&["order_id", "placed_at"])],
+            );
+            assert!(validate_fk_references(&def).is_ok());
+        }
+
+        /// Fixture 8, T1: the key may also include the ASOF column.
+        #[test]
+        fn asof_reference_keyed_with_its_asof_column_passes() {
+            let def = make_fk_ref_def(
+                asof_tables(&["order_id", "placed_at"]),
+                vec![asof_join(&["order_id", "placed_at"])],
+            );
+            assert!(validate_fk_references(&def).is_ok());
+        }
+
+        /// Neither the referenced columns nor those other than the ASOF one are
+        /// a key: still refused.
+        #[test]
+        fn asof_reference_matching_no_key_is_rejected() {
+            let def = make_fk_ref_def(
+                asof_tables(&["order_no"]),
+                vec![asof_join(&["order_id", "placed_at"])],
+            );
+            let err = validate_fk_references(&def).unwrap_err();
+            assert!(
+                err.contains("does not match any PRIMARY KEY or UNIQUE constraint"),
+                "{err}"
+            );
         }
     }
 }

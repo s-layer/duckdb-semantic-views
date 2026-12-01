@@ -624,7 +624,7 @@ Key missing on a relationship target
    <target>. (v0.10.0: physical-catalog PK auto-inference removed -- see
    CHANGELOG.)
 
-**Cause:** A relationship references a table whose ``TABLES`` entry declares neither ``PRIMARY KEY`` nor ``UNIQUE``. An explicit column list on the relationship (``REFERENCES <target>(<cols>)``) does not satisfy the requirement.
+**Cause:** A relationship references a table whose ``TABLES`` entry declares neither ``PRIMARY KEY`` nor ``UNIQUE``, with no column list (``REFERENCES <target>``), so there is no key to join on. With a column list (``REFERENCES <target>(<cols>)``) the relationship is many-to-many since 0.20.0, and the target needs no key (see :ref:`direct many-to-many relationships <ref-create-direct-many-to-many>`).
 
 **Fix:** Declare the key on the target table's ``TABLES`` entry: ``c AS customers PRIMARY KEY (id)``, or ``UNIQUE (email)`` when the relationship joins on a unique column.
 
@@ -644,6 +644,65 @@ The same message is raised for a dimension or metric expression, with ``fact`` r
 **Cause:** A fact, dimension, or metric expression names a raw column of a different logical table.
 
 **Fix:** Define a fact on the other table and reference that fact by name. See :ref:`howto-facts`.
+
+.. _ref-err-dimension-reference:
+
+Dimension reference to a table not reached by one path
+------------------------------------------------------
+
+.. versionadded:: 0.20.0
+
+.. code-block:: text
+
+   dimension '<own>.<name>' references dimension '<table>.<target>', but table
+   '<own>' does not reach table '<table>' along its relationships, so '<target>'
+   has no single value per row of '<own>'. As in Snowflake, a dimension can
+   reference a dimension of a table it references, directly or through other
+   tables, not of a table that references it.
+
+.. code-block:: text
+
+   dimension '<own>.<name>' references dimension '<table>.<target>', but table
+   '<own>' reaches table '<table>' by more than one path (for example, as two
+   roles), so which one is meant is not said. As in Snowflake, a dimension
+   reference must reach its table by a single path; define a dimension on
+   '<own>' for each role instead.
+
+.. code-block:: text
+
+   dimension '<name>' references itself through other dimensions' references; a
+   dimension reference cannot form a cycle.
+
+**Cause:** A dimension is written as a dimension of another table (see :ref:`dimension references <ref-create-dimension-references>`), and that table is not one the dimension's own table references (it is a child table, or unrelated), or it is reached two ways, such as a role-played table, or the references lead back to the dimension.
+
+**Fix:** Reference a dimension of a table the dimension's table references along one chain of relationships. For a child table's value, define a metric there instead; for a role-played table, define one dimension per role on the table that references it, each over a fact that names its role's relationship.
+
+A fact holding a window function can reference another table's dimension too (``SUM(revenue) OVER (PARTITION BY st.region)``), and is refused the same way, with ``fact`` in place of ``dimension``.
+
+.. _ref-err-window-member:
+
+Window fact or dimension reading a table not reached by one path
+----------------------------------------------------------------
+
+.. versionadded:: 0.20.0
+
+.. code-block:: text
+
+   <kind> '<own>.<name>' holds a window function and reads table '<other>', but
+   table '<from>' does not reach table '<other>' along its relationships, so
+   '<other>' has no single value per row of '<from>'. A window <kind> can read a
+   table its own table references, directly or through other tables, not one
+   that references it.
+
+.. code-block:: text
+
+   <kind> '<own>.<name>' holds a window function and reads table '<other>', but
+   table '<from>' reaches table '<other>' by more than one path (for example, as
+   two roles), so which one is meant is not said.
+
+**Cause:** A fact or dimension holding a window function (see :ref:`window functions in facts and dimensions <ref-create-window-members>`) reads, directly or through a fact, a table its own table does not reach along foreign keys, such as a child table, or one it reaches two ways. Its window runs over one row per row of its own table, which such a table cannot give. ``<from>`` is the member's own table, or, for a table read through a fact, that fact's table: the table is measured from there, as the query reaches it.
+
+**Fix:** Read only the member's own table and the tables it references along one chain. For a child table's value, aggregate it in a metric instead; for a role-played table, read a fact on the member's own table that names the role's column.
 
 .. _ref-err-bare-column:
 
@@ -1315,7 +1374,9 @@ An :ref:`expression item <ref-sv-expression-items>` is checked against the rules
 
    '<expression>' holds a window function; a query item cannot, so declare a window metric in the semantic view
 
-   '<expression>' holds a subquery; a query item cannot, only the WHERE clause can
+   '<expression>' in FACTS holds a subquery; only a DIMENSIONS item or the WHERE clause can
+
+   '<expression>' in METRICS holds a subquery; only a DIMENSIONS item or the WHERE clause can
 
 **Cause and fix**, in the same order:
 
@@ -1326,7 +1387,8 @@ An :ref:`expression item <ref-sv-expression-items>` is checked against the rules
 - An aggregate over a metric, as in ``sum(revenue)``. A metric is already aggregated; use it as it is, or aggregate the fact it is built from.
 - An aggregate that names no member, such as ``count(*)``, has no table to be computed over. Declare it as a metric in the view (``o.order_count AS COUNT(*)``) and query that.
 - A window function. Declare a :ref:`window metric <howto-window-metrics>`.
-- A subquery. Filter with a subquery in ``WHERE`` instead, or declare a member over it.
+- A ``DIMENSIONS`` expression whose members all sit inside a subquery, such as ``(SELECT max(code) FROM codes)``, gets the "refers to no dimension or fact" error above. Use a dimension outside the subquery, as in ``region IN (SELECT code FROM codes)``.
+- A subquery in a ``FACTS`` or ``METRICS`` item. Move the comparison to a ``DIMENSIONS`` item or to ``WHERE``, or declare a member over the subquery.
 
 
 .. _ref-err-standard-sql:
@@ -1492,7 +1554,7 @@ Fan trap detected
 - the hop crosses one of a role-played table's relationships back toward the table that holds them, such as an airport count by a flight's carrier (the message calls this a role-played table);
 - the one-to-many hop walks an ASOF or range relationship backwards, from the referenced table to the referencing one, which Snowflake refuses for ASOF too.
 
-In the first three cases the message ends with a sentence listing them.
+In the first three cases the message ends with a sentence saying why the fan-out could not be counted once. When another metric in the query whose rows fan out too is the reason, the error is reported for that metric and the sentence names it and its cause, for example ``... only when every metric in the query can be, and metric 'last_rev' is semi-additive and its NON ADDITIVE BY dimension 'day' is not queried.`` Each of the other metrics is answered on its own.
 
 **Fix:** Declare a ``PRIMARY KEY`` on the metric's table when that is the cause. Otherwise see :ref:`howto-fan-traps`: remove the problematic dimension, use a metric from the same table as the dimension, or restructure the view.
 
@@ -1546,7 +1608,29 @@ A dimension on a table reached only *through* the role-playing table, such as
    that each name one of them in their USING (a metric on '<rp_table>' itself
    cannot), ...
 
-It has the same causes and fixes. The dimension takes its path from the
+When the dimension's table itself references the role-playing table, such as
+``gates`` that reference ``airports``, it is below that table rather than
+reached through it: a flights metric would cross one of the airports' roles and
+then fan out from the airports to their gates, which no ``USING`` changes, and
+Snowflake refuses it too. That case reads:
+
+.. code-block:: text
+
+   semantic view '<view>': dimension '<dim>' cannot be grouped by here -- its
+   table '<table>' references the role-playing table '<rp_table>', so a metric
+   that reaches '<rp_table>' across one of its relationships [<rel1>, <rel2>]
+   then fans out from table '<rp_table>' to table '<table>', which no USING
+   changes ...
+
+Query it with metrics on either of those two tables, which reach it without
+crossing a role.
+
+The relationships each message lists are the roles: those of a table that
+references the role-playing table more than once. A relationship from a table
+that references it once (the gates' own) is not one a ``USING`` can pick, so it
+is left out.
+
+The first form has the same causes and fixes as above. The dimension takes its path from the
 metrics, so a query with no metrics, or with a metric declared on the
 role-playing table (whose ``USING`` cannot start there), has no path to give
 it. When every metric names a path, the region follows it: ``departures`` by
@@ -1652,6 +1736,111 @@ Private fact
 **Cause:** A fact marked ``PRIVATE`` was requested in ``FACTS`` (the ``facts := [...]`` list), or used in an expression item.
 
 **Fix:** Remove the ``PRIVATE`` keyword from the fact to make it queryable, or reference the fact only from metric expressions.
+
+
+.. _ref-err-many-to-many-key:
+
+Many-to-many relationship without a key
+---------------------------------------
+
+.. versionadded:: 0.20.0
+
+.. code-block:: text
+
+   semantic view '<view>': metric '<metric>' cannot be grouped or filtered by
+   dimension '<dim>' across many-to-many relationship '<rel>': each row of table
+   '<table>' is counted once per value it matches, by its key, and table
+   '<table>' has no PRIMARY KEY. Declare PRIMARY KEY (cols) for '<table>' in the
+   TABLES clause, or leave out the members across the relationship.
+
+**Cause:** A metric is grouped or filtered by a member on the other side of a :ref:`direct many-to-many relationship <ref-create-direct-many-to-many>`, and its table has no ``PRIMARY KEY`` to count each of its rows once by. Snowflake refuses the same query (010933). A ``FACTS`` query filtered across the relationship, with nothing from the other side in its list, says ``a FACTS query of table '<table>'`` in place of the metric: it returns each row of its table once, by the key.
+
+**Fix:** Declare a ``PRIMARY KEY`` for the table in the ``TABLES`` clause, or query the metric without members across the relationship.
+
+
+.. _ref-err-lod-rule:
+
+LOD expression rules
+--------------------
+
+.. versionadded:: 0.20.0
+
+.. code-block:: text
+
+   metric 'avg_orders' reads two LOD expressions in one aggregate call. An
+   aggregate function can read only one LOD expression; aggregate each on its own.
+
+**Cause:** ``CREATE`` found an :ref:`LOD expression <ref-create-lod>` that breaks one of Snowflake's rules. The message names the member and the rule; the rules are:
+
+- A fact, dimension or metric with a table prefix cannot hold or read an LOD expression (Snowflake's 010946): ``... has a table prefix and reads LOD expression '<name>'``.
+- An LOD expression is one aggregate over facts and dimensions (010943): ``... must be a single aggregate over facts or dimensions``, or ``... reads '<name>', which is no fact or dimension of the view``.
+- An LOD fact or dimension is the aggregate and its clause, nothing around them: ``... holds an LOD expression inside a larger expression``.
+- An LOD expression cannot read another (010952), and its ``FIXED``, ``INCLUDE`` or ``EXCLUDE DIMENSIONS`` cannot list one (010945), an expression (000002), or an empty entry (``... has an empty entry in FIXED DIMENSIONS``).
+- A metric reads an LOD expression inside an aggregate call, one per call (010951), with nothing else from the view in that call.
+- The table the expression aggregates must reference every table its dimensions read, along one path.
+- A materialization cannot cover an LOD expression.
+
+**Fix:** Follow the rule the message names: drop the table prefix, define an expression as a dimension first and list the dimension, or aggregate each LOD expression in its own call.
+
+
+.. _ref-err-lod-query:
+
+INCLUDE or EXCLUDE expression in a query
+----------------------------------------
+
+.. versionadded:: 0.20.0
+
+.. code-block:: text
+
+   semantic view 'sales': LOD fact 'orders_incl_customer' uses INCLUDE DIMENSIONS,
+   so it is computed at the query's grain, and can be read only in METRICS, as
+   the argument of an aggregate function (such as AVG(orders_incl_customer)),
+   not in FACTS.
+
+**Cause:** The query reads an :ref:`LOD expression <ref-create-lod>` with ``INCLUDE DIMENSIONS`` or ``EXCLUDE DIMENSIONS``, which is computed at the query's dimensions, and the query gives it no grain to compute at. Snowflake refuses the same queries (010969, 010970). The message names the expression and says which:
+
+- It is named in ``DIMENSIONS``, ``FACTS`` or ``WHERE``, where it has no grain: ``... can be read only in METRICS ...``.
+- The query groups by an expression item: ``... can't be beside an expression in DIMENSIONS``.
+- The query groups or filters by an LOD dimension, which has a grain of its own: ``... can't be grouped by LOD dimension '<name>' ...``, or ``... that WHERE reads LOD expression '<name>' ...``.
+- The query groups or filters by a table that neither the aggregated table nor the table the query's rows are listed from (a table below it, such as returns below orders) reaches along foreign keys by one path: ``... does not reference along foreign keys by one path``. Across a diamond the expression follows one path (see :ref:`howto-lod-diamond`), and this is the error for a query that also groups or filters by a table on the other path, such as orders by manager filtered by store when the path through the customers is taken.
+
+**Fix:** Read the expression in a metric, as the argument of an aggregate function. Group by dimensions the view defines (define an expression as a dimension first), and leave out the LOD dimension or the table the message names.
+
+
+.. _ref-err-lod-many-to-many:
+
+LOD expression across a many-to-many relationship
+-------------------------------------------------
+
+.. versionadded:: 0.20.0
+
+.. code-block:: text
+
+   semantic view '<view>': the query reads an LOD expression and reaches across
+   many-to-many relationship '<rel>'. An LOD expression cannot be read across a
+   many-to-many relationship; query it without the members on the relationship's
+   far side
+
+**Cause:** The query reads an :ref:`LOD expression <ref-create-lod>`, in a metric, a dimension, a fact or the filter, and also a member across a :ref:`direct many-to-many relationship <ref-create-direct-many-to-many>`. Snowflake refuses the same query (010959).
+
+**Fix:** Query the LOD expression without the members on the relationship's far side, or query those members without the LOD expression.
+
+
+.. _ref-err-lod-row-level:
+
+LOD expression read as a row-level value
+----------------------------------------
+
+.. versionadded:: 0.20.0
+
+.. code-block:: text
+
+   '<name>' in '<item>' is an LOD dimension; an expression item cannot read one
+   as a row-level value. Name it on its own, or aggregate it in METRICS
+
+**Cause:** An expression item of a query, such as ``DIMENSIONS orders_by_region + 1``, reads an LOD fact or dimension inside a larger expression. Only a bare LOD member, or an aggregate of an LOD fact alone (``METRICS AVG(orders_per_customer)``), can be read.
+
+**Fix:** Name the LOD member on its own, or declare the expression in the view as a new LOD expression.
 
 
 .. _ref-err-facts-metrics:
@@ -1808,10 +1997,11 @@ Table reached by more than one path
    semantic view '<view>': metric '<metric>' reaches table '<table>' along the
    path its USING names (o -> s -> r), which this query cannot follow: only the
    plan that computes each metric at its own grain follows a USING path, and
-   this query does not fit that plan (for example, it also holds a member
-   declared on no table). Query the metric with fewer members
+   this query does not fit that plan (a member that names no table, which only
+   a view stored before every member had to name one can hold). Query the
+   metric with fewer members
 
-**Cause:** Only part of the query planner follows a path a ``USING`` picks through a diamond. A dimension or filter member declared on no table sends the query elsewhere, where it would follow the path declared first. When the query also has a dimension or filter below the metric's grain, it is reported as a fan trap instead, since the plan that would count each row once per group declined the query too.
+**Cause:** Only part of the query planner follows a path a ``USING`` picks through a diamond. A dimension or filter member declared on no table sends the query elsewhere, where it would follow the path declared first. ``CREATE`` and ``FROM YAML`` require a table on every member, so only a view stored by an earlier release can hold such a member; re-create it to name one. When the query also has a dimension or filter below the metric's grain, it is reported as a fan trap instead, since the plan that would count each row once per group declined the query too.
 
 **Fix:** Query the ``USING`` metric without the members the message names.
 

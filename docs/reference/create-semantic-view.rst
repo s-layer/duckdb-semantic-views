@@ -33,9 +33,9 @@ Syntax
        [, ... ]
    )
    [ RELATIONSHIPS (
-       <rel_name> AS <from_alias>( <fk_column> [, <fk_column> ...] )
+       [ <rel_name> AS ] <from_alias>( <fk_column> [, <fk_column> ...] )
            REFERENCES <to_alias> [( [ ASOF ] <ref_column> [, [ ASOF ] <ref_column> ...] )]
-     | <rel_name> AS <from_alias>( <fk_column> )
+     | [ <rel_name> AS ] <from_alias>( <fk_column> )
            REFERENCES <to_alias>( BETWEEN <start_column> AND <end_column> EXCLUSIVE )
        [, ... ]
    ) ]
@@ -513,10 +513,10 @@ Declares FK/PK join paths between tables. Each entry names a relationship, speci
 
 **Parameters:**
 
-- ``<rel_name>``, a unique name identifying this relationship. It may be a quoted identifier (``"Dep Airport"``), including one with spaces or an embedded ``""``.
+- ``<rel_name>``, optional, a unique name identifying this relationship. It may be a quoted identifier (``"Dep Airport"``), including one with spaces or an embedded ``""``. A relationship declared without one, as in ``orders(customer_id) REFERENCES customers``, gets a generated name of the form ``SYS_RELATIONSHIP_<id>``, as in Snowflake, which ``DESCRIBE SEMANTIC VIEW`` shows. Snowflake draws a new random id on every ``CREATE``; here the id comes from the entry's position, tables and columns, so re-creating the same view, or re-creating it from its ``GET_DDL`` or YAML export, gives the same name; declaring a relationship before it changes the name. ``GET_DDL`` and the YAML export leave a generated name out. A metric's ``USING`` cannot name a generated name (``relationship '...' in USING clause of metric '...' was declared without a name``): name the relationship when a metric's ``USING`` needs to pick it. *(Added in 0.20.0.)*
 - ``<from_alias>``, the table alias containing the FK columns.
 - ``(<fk_column>, ...)``, one or more FK column names on the "from" table.
-- ``REFERENCES <to_alias> [(<ref_column>, ...)]``, the target table alias. Optionally specify which columns on the target table to join against. If omitted, the target's ``PRIMARY KEY`` columns are used. The JOIN ON clause is synthesized as ``from_alias.fk_column = to_alias.ref_column``.
+- ``REFERENCES <to_alias> [(<ref_column>, ...)]``, the target table alias. Optionally specify which columns on the target table to join against. If omitted, the target's ``PRIMARY KEY`` columns are used. The JOIN ON clause is synthesized as ``from_alias.fk_column = to_alias.ref_column``. Columns that are not the target's ``PRIMARY KEY`` or a ``UNIQUE`` key make the relationship :ref:`many-to-many <ref-create-direct-many-to-many>`.
 
 **ASOF relationships:**
 
@@ -538,7 +538,7 @@ Each order takes the address of its customer with the greatest ``start_date`` on
 
 - At most one column of a relationship can be ``ASOF``, and it can be any column of the list.
 - The two ``ASOF`` columns must be numbers, dates, times or timestamps, of types that compare. ``CREATE`` checks this against the tables.
-- As for any relationship, the referenced columns, the ``ASOF`` one included, must be the target's ``PRIMARY KEY`` or a ``UNIQUE`` key. The data is not checked against it, and the answer for data that breaks the key is not defined, as for any key here. If two target rows share a key and a start value, an order that matches them is joined to one of the two (Snowflake also picks one).
+- The referenced columns, or those other than the ``ASOF`` one, must be the target's ``PRIMARY KEY`` or a ``UNIQUE`` key, as in Snowflake: ``REFERENCES a (cust_id, ASOF start_date)`` takes a key on ``(cust_id, start_date)`` or on ``cust_id`` alone. Another relationship to non-key columns is :ref:`many-to-many <ref-create-direct-many-to-many>`, which an ``ASOF`` one can't be. The data is not checked against it, and the answer for data that breaks the key is not defined, as for any key here. If two target rows share a key and a start value, an order that matches them is joined to one of the two (Snowflake also picks one).
 - An ``ASOF`` relationship is always many-to-one, whatever keys the "from" table declares, since many rows can match the same target row. A metric on the target is computed over the target's own rows, and grouping it by a dimension of the "from" table is refused as a :ref:`fan trap <howto-fan-traps>`.
 - ``DESCRIBE`` writes the column in ``REF_KEY`` as ``{"type":"ASOF","column":"<column>"}``, ``GET_DDL`` writes the keyword back, and the YAML export writes the column's 0-based position in the list as ``asof``. A release of the extension older than 0.19.0 cannot read a view with an ``ASOF`` relationship.
 
@@ -565,7 +565,7 @@ Each event takes the period with ``start_ts <= event_ts`` and ``event_ts < end_t
 
 - The relationship has one foreign-key column, and the ``REFERENCES`` list is the one ``BETWEEN`` item. Only half-open ranges (``EXCLUSIVE``) are accepted, and the start and end must be two different columns.
 - The target must declare a ``DISTINCT RANGE`` constraint on the same two columns, in the same order, and, like any relationship target, a ``PRIMARY KEY`` or ``UNIQUE`` key. ``CREATE`` checks that the three columns compare.
-- The data is not checked for overlapping periods, as in Snowflake. An event that falls in two periods is counted under each of them when grouped by the period, and once in a total that does not use the period table. A query that does join it, for a filter on a period dimension say, meets the event once per period.
+- The data is not checked for overlapping periods, as in Snowflake. An event that falls in two periods is counted under each of them when grouped by the period, and once in a total that does not use the period table. A query that does join it, for a filter on a period dimension say, meets the event once per period. Snowflake gives the same answers, also when two overlapping periods share a label: grouped by that label or filtered on it, an event in both counts twice.
 - A range relationship is always many-to-one, since many rows can fall in the same period. A metric on the target is computed over the target's own rows, and grouping it by a dimension of the "from" table is refused as a :ref:`fan trap <howto-fan-traps>`.
 - ``DESCRIBE`` writes the range in ``REF_KEY`` as ``{"start_column":"<start>","end_column":"<end>","type":"RANGE"}`` and shows the table's constraint as a ``CONSTRAINT`` row, ``GET_DDL`` writes both back, and the YAML export writes the end column as ``range_end`` and the constraint under ``distinct_ranges``. A release of the extension older than 0.19.0 cannot read a view with a range relationship or a ``DISTINCT RANGE`` constraint.
 
@@ -600,11 +600,42 @@ A metric on books can then be grouped or filtered by an author dimension, and th
 - Two bridges between the same two tables are accepted, but a query that crosses from one side to the other is refused, as in Snowflake: each row is paired with the other side through either bridge, and ``USING`` cannot pick one, since a metric's ``USING`` must name a relationship from the metric's own table. So is a query by a dimension on one bridge when the other side is reached through both. A query on one side, or a metric on a bridge by the other side, is answered. See :ref:`the error <err-multi-path>`.
 - A query with only dimensions on the two sides lists the pairs the bridge holds, as in Snowflake: ``DIMENSIONS b.title, a.country`` reads ``book_authors`` and joins up to both, so an author with no book and a book with no author are not listed. A dimension on one table alone, such as ``b.title``, lists all of that table's values (see :ref:`Dimensions only <ref-sv-modes>`).
 
+.. _ref-create-direct-many-to-many:
+
+**Direct many-to-many relationships:**
+
+.. versionadded:: 0.20.0
+
+A relationship whose referenced columns are not the target's ``PRIMARY KEY`` or a ``UNIQUE`` key is many-to-many, as in Snowflake: each row of the "from" table matches every target row with its values. With several promotions rows per code, ``orders(promo_code) REFERENCES promotions(promo_code)`` matches each order with every promotion of its code. The target needs no key at all.
+
+.. code-block:: sql
+
+   TABLES (
+       orders     AS m_orders PRIMARY KEY (order_id),
+       promotions AS m_promotions
+   )
+   RELATIONSHIPS (
+       orders_to_promotions AS orders(promo_code) REFERENCES promotions(promo_code)
+   )
+
+The answers are Snowflake's:
+
+- A metric grouped by a dimension across the relationship counts each row of its table once for each value it matches. An order whose code has two ``Web`` rows and an ``Email`` row counts once under ``Web`` and once under ``Email``, so the groups can add up to more than the total. An order whose code no promotion has, or whose code is ``NULL``, counts in the ``NULL`` group: a ``NULL`` matches nothing, on either side. With no dimension across it the total is the orders' own.
+- A filter across it keeps a row when any row it matches passes, and counts it once.
+- A query with only dimensions lists the combinations that occur together, every join inner: an order that matches no promotion, or reaches no customer when a customer dimension is queried, is not listed.
+- A ``FACTS`` query returns one row per combination of matching rows, not deduplicated, every join inner. When the other side is only in the ``WHERE`` clause, it returns one row for each row of the queried table that passes the filter.
+- ``SHOW SEMANTIC DIMENSIONS ... FOR METRIC`` lists the dimensions across it for a metric on a table with a ``PRIMARY KEY``.
+- The metric's table needs a ``PRIMARY KEY`` to count its rows once by, and so does a ``FACTS`` query's table when the other side is only in the filter. Without one the query is refused (:ref:`ref-err-many-to-many-key`), as in Snowflake (010933); a metric on the keyless ``promotions`` grouped by a customer dimension is refused, and one with no dimension across the relationship is answered.
+- Two many-to-many relationships between the same tables are accepted, and a query across them is refused, as in Snowflake (000002, :ref:`err-multi-path`).
+- ``CREATE`` refuses a dimension that references a dimension across it, and a window metric, fact or dimension whose window names one, as Snowflake does (010227): an order has no single channel.
+- ``DESCRIBE``, ``GET_DDL`` and the YAML export show the relationship as written. A view with one is stored in format 4: 0.19.0 and 0.18.0 refuse to read it, while 0.17.0 and older open it without checking, so don't open such a database with them.
+
 **Cardinality inference:**
 
 The extension infers cardinality from the "from" table's constraints:
 
 - If the FK columns match a ``PRIMARY KEY`` or ``UNIQUE`` constraint on the "from" table, the relationship is **one-to-one**, unless it is ``ASOF`` or a range relationship.
+- If the referenced columns are not the target's ``PRIMARY KEY`` or a ``UNIQUE`` key, the relationship is **many-to-many** (see above), unless it is ``ASOF`` or a range relationship, whose referenced columns must be a key (for ``ASOF``, with or without the ``ASOF`` column).
 - Otherwise, the relationship is **many-to-one** (the default).
 
 Cardinality is used for :ref:`fan trap detection <howto-fan-traps>`.
@@ -760,7 +791,7 @@ Facts can reference other facts by name. The extension resolves dependencies in 
 
 **Validation rules:**
 
-- Aggregate functions (``SUM``, ``COUNT``, ``AVG``, ``MIN``, ``MAX``, etc.) in fact expressions are rejected. An aggregate inside a subquery or with ``OVER`` (a windowed aggregate) is one value per row and is allowed. See :ref:`ref-error-messages`.
+- Aggregate functions (``SUM``, ``COUNT``, ``AVG``, ``MIN``, ``MAX``, etc.) in fact expressions are rejected. An aggregate inside a subquery or with ``OVER`` (a windowed aggregate) is one value per row and is allowed. A fact holding a window function is computed over every row of its table, and a metric can aggregate it (see :ref:`window functions in facts and dimensions <ref-create-window-members>`). See :ref:`ref-error-messages`.
 - A prepared statement parameter (``?``, ``$1``, ``$name``) in a fact expression is rejected; use one in the query's ``WHERE`` clause instead.
 - Circular references between distinct facts are rejected (a fact referencing its own name resolves to the physical column).
 
@@ -788,16 +819,99 @@ Declares named grouping expressions available for queries.
 
 - ``PUBLIC``, optional. Accepted as an explicit no-op (dimensions are always public). ``PRIVATE`` is **not** allowed on a dimension and is rejected rather than silently downgraded. This matches Snowflake, whose grammar lists ``{ PRIVATE | PUBLIC }`` on a dimension but whose rule is that `"You cannot mark a dimension as private. Dimensions are always public." <https://docs.snowflake.com/en/sql-reference/sql/create-semantic-view>`_
 - ``<alias>.<dim_name>``, the table alias and dimension name. The alias indicates which table the dimension comes from (used for join dependency resolution).
-- ``<expression>``, any row-level SQL expression: no aggregate (outside a subquery or ``OVER``) and no prepared statement parameter. Can be a simple column reference (``o.region``) or a computed expression (``date_trunc('month', o.ordered_at)``).
+- ``<expression>``, any row-level SQL expression: no aggregate (outside a subquery or ``OVER``) and no prepared statement parameter. Can be a simple column reference (``o.region``) or a computed expression (``date_trunc('month', o.ordered_at)``). It can also name a dimension of another table, written ``<alias>.<dim_name>`` (see :ref:`dimension references <ref-create-dimension-references>`).
 - ``COMMENT = '<text>'``, optional. A human-readable description.
 - ``WITH SYNONYMS = ('<synonym>', ...)``, optional. Alternative names for discoverability.
 - ``LABELS = (FILTER)``, optional. Declares the dimension a :ref:`named filter <howto-annotations-filters>` -- a boolean-valued member meant for reuse in a query's :ref:`WHERE <ref-sv-pre-agg-filtering>`. Metadata only: it does not hide the dimension from output, and the ``BOOLEAN`` requirement is enforced by DuckDB's binder at query time. ``FILTER`` is the only accepted label. Write it between the dimension's name and ``AS``, as Snowflake does, or after the expression.
 - ``[WITH] TAG (<tag_name> = '<value>', ...)``, optional. Name/value metadata tags. See :ref:`Tags <ref-create-tags>`.
 - ``SAMPLE_VALUES ('<value>', ...)``, ``IS_ENUM`` and ``WITH CORTEX SEARCH SERVICE <service_name> [USING <column>]``, optional. Cortex Analyst metadata. See :ref:`Cortex Analyst metadata <ref-create-cortex-metadata>`.
 
+
+.. _ref-create-dimension-references:
+
+**Dimensions of other tables.** As in Snowflake, a dimension can be written as a dimension of a table its own table references, directly or through other tables, so the value is read along that path:
+
+.. code-block:: sql
+
+   DIMENSIONS (
+       region.d_region_name     AS r_name,
+       customer.d_customer_region AS region.d_region_name,
+       orders.d_order_region    AS customer.d_customer_region,
+       nation.d_region_lower    AS LOWER(region.d_region_name)
+   )
+
+``customer.d_customer_region`` is the name of the customer's region, and ``orders.d_order_region`` the region of the order's customer. A reference can sit inside an expression, and it can name a dimension that is itself a reference. The value is always read along the referencing dimension's own path: when orders reach regions through their customer and through their store, ``customer.d_customer_region`` is the customer's region in every query, also for a metric whose ``USING`` takes the store path. A query that would also need the store path's region, through a dimension on ``region`` itself, is refused, since one join to the table cannot follow both. ``DESCRIBE``, ``GET_DDL`` and the YAML export show the reference as written. ``CREATE`` refuses a reference to a dimension of a table that references the dimension's own table, such as a child table, since that dimension has no single value per row (Snowflake's 010214). It also refuses a reference to a table reached more than one way, such as a role-played table (Snowflake's 010227), and references that form a cycle. A view with such a dimension is stored in format 4: 0.19.0 and 0.18.0 refuse to read it, while 0.17.0 and older open it without checking, so don't open such a database with them. Unlike Snowflake, where the form is DDL-only, the YAML format accepts it too.
+
+.. _ref-create-window-members:
+
+**Window functions in facts and dimensions.** As in Snowflake, a fact or a dimension can hold a window function. Its value is computed over every row of its table, before the query's ``WHERE``:
+
+.. code-block:: sql
+
+   FACTS (
+       sales.total_units         AS SUM(units) OVER (),
+       sales.revenue_by_category AS SUM(revenue) OVER (PARTITION BY category),
+       sales.region_revenue      AS SUM(revenue) OVER (PARTITION BY st.region)
+   )
+   DIMENSIONS (
+       sales.units_rank    AS ROW_NUMBER() OVER (ORDER BY units),
+       sales.prev_category AS COALESCE(LAG(category) OVER (ORDER BY id), 'none')
+   )
+   METRICS (
+       sales.sum_cat_rev AS SUM(revenue_by_category)
+   )
+
+A query filtered on ``sales.category = 'A'`` still gets each sale's rank among all the sales, and ``total_units`` is the total of every sale. A query can group by a window dimension, filter on a window fact or dimension, and a metric, declared or written in the query (``METRICS MAX(units_rank)``), can aggregate a window fact or dimension. A window fact or dimension can read a table its own table references, directly or through other tables (``PARTITION BY st.region``, ``st`` being the store each sale references), also across an ASOF or range relationship, which is joined for it, and it can read another window fact. ``CREATE`` refuses one that reads a table that references its own, such as a child table, which has no single value per row of it, or a table reached more than one way. ``DESCRIBE``, ``GET_DDL`` and the YAML export show the expression as written.
+
+.. versionchanged:: 0.20.0
+
+   A metric over a window fact, a window fact that reads another table's dimension, and a window dimension on a table a metric's table references were refused at ``CREATE`` or failed at query time, and a window dimension's value was computed over the rows left after the ``WHERE``.
+
+.. _ref-create-lod:
+
+**Level-of-detail (LOD) expressions.**
+
+.. versionadded:: 0.20.0
+
+As in Snowflake, a fact, a dimension or an aggregate call in a metric can be an aggregate computed at another grain: an aggregate over the view's facts and dimensions, followed by ``FIXED``, ``INCLUDE`` or ``EXCLUDE DIMENSIONS (...)`` and the dimensions or facts it names, each written as ``<table>.<name>``:
+
+- ``FIXED DIMENSIONS (d, ...)`` computes it at those dimensions, whatever the query groups by. ``FIXED DIMENSIONS ()`` is the grand total.
+- ``INCLUDE DIMENSIONS (d, ...)`` computes it at the query's dimensions plus those.
+- ``EXCLUDE DIMENSIONS (d, ...)`` computes it at the query's dimensions minus those. One the query doesn't group by has no effect.
+
+An LOD fact or dimension has no table prefix, and neither does a metric that reads one:
+
+.. code-block:: sql
+
+   FACTS (
+       orders_per_customer AS COUNT(orders.order_id) FIXED DIMENSIONS (customers.customer_id),
+       grand_total_revenue AS SUM(orders.order_amount) FIXED DIMENSIONS ()
+   )
+   DIMENSIONS (
+       orders_by_region AS COUNT(orders.order_id) FIXED DIMENSIONS (customers.region)
+   )
+   METRICS (
+       avg_orders_per_customer AS AVG(orders_per_customer),
+       pct_of_total            AS SUM(orders.order_amount) / AVG(grand_total_revenue),
+       avg_orders_inline       AS AVG(COUNT(orders.order_id) FIXED DIMENSIONS (customers.customer_id)),
+       avg_customer_revenue    AS AVG(SUM(orders.order_amount) INCLUDE DIMENSIONS (customers.customer_id)),
+       pct_of_region_revenue   AS SUM(orders.order_amount) / AVG(SUM(orders.order_amount) EXCLUDE DIMENSIONS (orders.category))
+   )
+
+The answers are Snowflake's:
+
+- A ``FIXED`` value is computed over every row of the table it aggregates, with the tables it references left-joined, before the query's ``WHERE``. A filter decides which rows are left, not what the value counts.
+- An ``INCLUDE`` or ``EXCLUDE`` value is computed over the rows the query's ``WHERE`` keeps. A query can read one only in ``METRICS``, inside an aggregate: not in ``DIMENSIONS``, ``FACTS`` or ``WHERE``. Beside one, a query can't group by an expression item or group or filter by an LOD dimension (:ref:`ref-err-lod-query`). Grouped or filtered by a table below the aggregated one, such as returns below orders, the value is computed over that table's rows, each joined up to the aggregated table, or beside a plain metric on the aggregated table over its rows, each once per group (see :ref:`howto-lod-child`). Across a diamond the value follows the path the relationship names pick, and a query that also groups or filters by a table on the other path is refused (see :ref:`howto-lod-diamond`). An ``EXCLUDE`` value is listed for every group a query of its dimensions lists, also one with no rows of the aggregated table.
+- A metric over an LOD fact counts each fixed-grain value once per group: an average of ``orders_per_customer`` by region averages the region's customers, each once. Grouped by an order dimension, each customer counts once in each group its orders are in. An aggregate call that reads an LOD expression reads only it, with constants and variables; other calls of the same metric read the tables' facts and dimensions, as ``SUM(orders.order_amount)`` in ``pct_of_total``.
+- A query can group and filter by an LOD dimension, and aggregate an LOD fact in an expression item (``METRICS AVG(orders_per_customer)``). Alone in ``FACTS``, an LOD fact returns one row per fixed-grain value; beside a fact or dimension of the table it aggregates, one row per row of that table.
+- ``SHOW SEMANTIC DIMENSIONS ... FOR METRIC`` lists for a metric over an LOD expression every dimension it can be grouped by.
+- A ``NULL`` fixed-dimension value is one value, where Snowflake reads the LOD value as ``NULL`` in some queries (see :ref:`howto-lod-nulls`).
+
+``CREATE`` refuses, as Snowflake does (:ref:`ref-err-lod-rule`): a member with a table prefix that holds or reads an LOD expression; an LOD expression that reads another, that is not one aggregate over facts and dimensions, or whose ``FIXED``, ``INCLUDE`` or ``EXCLUDE DIMENSIONS`` list an expression, an LOD expression or a name the view doesn't define; a metric that reads an LOD expression outside an aggregate call, two in one call, or another member in the same call; an LOD expression whose table doesn't reference the tables its dimensions read, or reaches one by more than one path; and a materialization covering an LOD expression or a metric that reads one. A query that reads an LOD expression across a :ref:`direct many-to-many relationship <ref-create-direct-many-to-many>` is refused (:ref:`ref-err-lod-many-to-many`, Snowflake's 010959). ``DESCRIBE`` shows an LOD fact or dimension with no table, its aggregate as its ``EXPRESSION`` and its dimensions in a ``FIXED_DIMENSIONS``, ``INCLUDE_DIMENSIONS`` or ``EXCLUDE_DIMENSIONS`` row; ``GET_DDL`` and the YAML export write it as written. A view with one is stored in format 4: 0.19.0 and 0.18.0 refuse to read it, while 0.17.0 and older open it without checking, so don't open such a database with them. See :ref:`howto-lod`.
+
 .. note::
 
-   **Column qualification in expressions.** The ``<alias>.<dim_name>`` on the left of ``AS`` (the logical name) must always carry its table-alias prefix. Column references *inside the expression* on the right of ``AS`` may be either qualified (``o.region``) or unqualified (``region``). As in Snowflake, an unqualified column is a column of the member's own table: ``ap.airport_count AS COUNT(code)`` counts the airports' ``code`` in every query, even one that also joins another table with a ``code`` column. The same rule applies to ``METRICS`` and ``FACTS`` expressions. An unqualified column that belongs only to *another* table is refused at ``CREATE`` (:ref:`ref-err-bare-column`); to use it, define a fact on that table and reference the fact. An unqualified name that is a variable, a fact, or (in a metric, outside an aggregate call) another metric on the same table is that member, not a column, except that a fact on *another* table does not take over a column of the member's own table: beside ``c.amount AS c.credit``, ``o.rev AS SUM(amount)`` sums ``o.amount``; write ``c.amount`` to name the fact. A member's own name in its own expression is its column: ``li.qty AS qty`` and ``o.amount AS SUM(amount)`` read ``li.qty`` and ``o.amount``. Re-creating a view made by an earlier release unchanged, with ``CREATE OR ALTER``, keeps its materializations.
+   **Column qualification in expressions.** The ``<alias>.<dim_name>`` on the left of ``AS`` (the logical name) must always carry its table-alias prefix. Column references *inside the expression* on the right of ``AS`` may be either qualified (``o.region``) or unqualified (``region``). As in Snowflake, an unqualified column is a column of the member's own table: ``ap.airport_count AS COUNT(code)`` counts the airports' ``code`` in every query, even one that also joins another table with a ``code`` column. The same rule applies to ``METRICS`` and ``FACTS`` expressions. An unqualified column that belongs only to *another* table is refused at ``CREATE`` (:ref:`ref-err-bare-column`); to use it, define a fact on that table and reference the fact. An unqualified name that is a variable, a fact, or (in a metric, outside an aggregate call) another metric on the same table is that member, not a column, except that a fact on *another* table does not take over a column of the member's own table: beside ``c.amount AS c.credit``, ``o.rev AS SUM(amount)`` sums ``o.amount``; write ``c.amount`` to name the fact. A member's own name in its own expression is its column: ``li.qty AS qty`` and ``o.amount AS SUM(amount)`` read ``li.qty`` and ``o.amount``. A field or method read off an own column follows the same rule: ``s.a``, ``m.day`` and ``txt.upper()`` read the member's own ``s``, ``m`` and ``txt``, unless ``s``, ``m`` or ``txt`` is a table alias of the view, in which case the name is that table's column, as in DuckDB. Re-creating a view made by an earlier release unchanged, with ``CREATE OR ALTER``, keeps its materializations.
 
    .. versionchanged:: 0.19.0
 

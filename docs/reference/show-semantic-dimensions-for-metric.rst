@@ -73,7 +73,7 @@ When ``LIKE`` and ``STARTS WITH`` are both present, a dimension must satisfy bot
 Output Columns
 ==============
 
-Returns one row per reachable dimension with 6 columns:
+Returns one row per reachable dimension with 7 columns:
 
 .. list-table::
    :header-rows: 1
@@ -84,7 +84,7 @@ Returns one row per reachable dimension with 6 columns:
      - Description
    * - ``table_name``
      - VARCHAR
-     - The physical table name the dimension is scoped to.
+     - The logical table the dimension is scoped to, by its alias in ``TABLES``.
    * - ``name``
      - VARCHAR
      - The dimension name.
@@ -100,6 +100,9 @@ Returns one row per reachable dimension with 6 columns:
    * - ``comment``
      - VARCHAR
      - The dimension comment text. Empty string if no comment is set.
+   * - ``labels``
+     - VARCHAR
+     - JSON array of the dimension's labels: ``["FILTER"]`` for a :ref:`named filter <howto-annotations-filters>`, ``[]`` otherwise.
 
 
 .. versionchanged:: 0.14.0
@@ -111,6 +114,11 @@ Returns one row per reachable dimension with 6 columns:
 .. versionchanged:: 0.18.0
 
    Added the ``synonyms`` and ``comment`` columns, after ``required``, as in Snowflake's output.
+
+.. versionchanged:: 0.20.0
+
+   Added the ``labels`` column, after ``comment``, as in Snowflake's output and in
+   :doc:`SHOW SEMANTIC DIMENSIONS <show-semantic-dimensions>`.
 
 
 .. _ref-show-dims-for-metric-filtering:
@@ -126,7 +134,7 @@ A dimension is listed when the metric's source table reaches the dimension's tab
 - **One-to-many (reverse):** Stepping from the referenced table back to the FK table fans the metric's rows out. A query by such a dimension counts each row of the metric's table once per group, so the dimension is listed when the metric is a plain aggregate on a table with a ``PRIMARY KEY``. It is left out for a metric on a table with no ``PRIMARY KEY``, which the query refuses across a fan-out. A semi-additive metric (``NON ADDITIVE BY``) is counted once per group only when grouped by its ``NON ADDITIVE BY`` dimension, so that is the one fanned dimension it lists. When that dimension itself is reached only across a fan-out, a query by any other dimension is refused, the metric's own table's included, and it lists only that dimension. A step back across an ``ASOF`` or range relationship is never taken: a period metric grouped by an event dimension is refused, as in Snowflake.
 - **Derived metrics:** For derived metrics (those without a table alias), the extension resolves all base metrics they depend on and uses the union of their source tables. A dimension is included if it is reached from at least one of those source tables. It is listed across a fan-out only when every base metric could be.
 - **Window metrics:** A window metric lists the dimensions its inner metric lists, since the query computes the window over the inner metric's result. The dimensions its ``PARTITION BY EXCLUDING``, ``PARTITION BY``, or ``ORDER BY`` clauses name are marked ``required = TRUE``. When the inner metric cannot be grouped by one of them, no query of the window answers, and nothing is listed.
-- **Several paths:** A dimension reached along two paths (a diamond, or a table referenced twice) is listed. A query by it needs a metric whose ``USING`` picks one path, and is refused without one. A dimension reached by no chain of foreign keys and two ways is left out, as the query refuses it.
+- **Several paths:** A dimension reached along two paths (a diamond, or a table referenced twice) is listed. A query by it needs a metric whose ``USING`` picks one path, and is refused without one. Snowflake lists these too, including dimensions past a role-played table that a query of the metric refuses whatever it names: a gate's terminal for a flights metric, or a flight's carrier for an airport count. A dimension reached by no chain of foreign keys and two ways is left out, as the query refuses it.
 
 .. versionchanged:: 0.19.0
 
@@ -135,6 +143,10 @@ A dimension is listed when the metric's source table reaches the dimension's tab
 .. warning::
 
    For a derived metric whose components sit on **different** tables, one of which refuses a fan-out (a semi-additive metric, or one on a table with no ``PRIMARY KEY``), this command is more permissive than the query. The "at least one source table" rule lists a dimension one component reaches even when it is below the grain of the other, and :ref:`semantic_view() <ref-semantic-view-function>` then refuses that combination. For example, with ``items_per_order AS item_count / latest_orders`` (``item_count`` on ``line_items``, the semi-additive ``latest_orders`` on ``orders``), a ``line_items`` dimension is listed for ``items_per_order``, but the query refuses it. For those metrics, check each component metric separately. With plain components, as in ``item_count / order_count``, the query answers every listed dimension. See :ref:`explanation-grain-refused` for the shapes the query refuses.
+
+.. versionchanged:: 0.21.0
+
+   ``table_name`` is the table's alias from ``TABLES``, as in Snowflake. It was the physical table.
 
 
 .. _ref-show-dims-for-metric-examples:
@@ -165,8 +177,8 @@ Examples
    ┌────────────┬─────────┬───────────┬──────────┬──────────┬─────────┐
    │ table_name │ name    │ data_type │ required │ synonyms │ comment │
    ├────────────┼─────────┼───────────┼──────────┼──────────┼─────────┤
-   │ sales      │ product │ VARCHAR   │ false    │ []       │         │
-   │ sales      │ region  │ VARCHAR   │ false    │ []       │         │
+   │ s          │ product │ VARCHAR   │ false    │ []       │         │
+   │ s          │ region  │ VARCHAR   │ false    │ []       │         │
    └────────────┴─────────┴───────────┴──────────┴──────────┴─────────┘
 
 With a single table, there are no joins, so every dimension is listed for every metric.
@@ -210,9 +222,9 @@ For ``order_total`` (source table: ``orders``), the path to ``customers`` is man
    ┌────────────┬──────────────────┬───────────┬──────────┬──────────┬─────────┐
    │ table_name │ name             │ data_type │ required │ synonyms │ comment │
    ├────────────┼──────────────────┼───────────┼──────────┼──────────┼─────────┤
-   │ customers  │ customer_country │ VARCHAR   │ false    │ []       │         │
-   │ customers  │ customer_name    │ VARCHAR   │ false    │ []       │         │
-   │ line_items │ item_qty         │ INTEGER   │ false    │ []       │         │
+   │ c          │ customer_country │ VARCHAR   │ false    │ []       │         │
+   │ c          │ customer_name    │ VARCHAR   │ false    │ []       │         │
+   │ li         │ item_qty         │ INTEGER   │ false    │ []       │         │
    └────────────┴──────────────────┴───────────┴──────────┴──────────┴─────────┘
 
 A window metric on ``orders``, a semi-additive one whose ``NON ADDITIVE BY`` dimension is not ``item_qty``, or a metric on an ``orders`` table declared with no ``PRIMARY KEY`` would not list ``item_qty``.
@@ -228,9 +240,9 @@ For ``line_item_sum`` (source table: ``line_items``), the path from ``line_items
    ┌────────────┬──────────────────┬───────────┬──────────┬──────────┬─────────┐
    │ table_name │ name             │ data_type │ required │ synonyms │ comment │
    ├────────────┼──────────────────┼───────────┼──────────┼──────────┼─────────┤
-   │ customers  │ customer_country │ VARCHAR   │ false    │ []       │         │
-   │ customers  │ customer_name    │ VARCHAR   │ false    │ []       │         │
-   │ line_items │ item_qty         │ INTEGER   │ false    │ []       │         │
+   │ c          │ customer_country │ VARCHAR   │ false    │ []       │         │
+   │ c          │ customer_name    │ VARCHAR   │ false    │ []       │         │
+   │ li         │ item_qty         │ INTEGER   │ false    │ []       │         │
    └────────────┴──────────────────┴───────────┴──────────┴──────────┴─────────┘
 
 **Window metric with required dimensions:**
@@ -266,9 +278,9 @@ When querying dimensions for a window function metric, the ``required`` column i
    ┌────────────┬────────┬───────────┬──────────┬──────────┬─────────┐
    │ table_name │ name   │ data_type │ required │ synonyms │ comment │
    ├────────────┼────────┼───────────┼──────────┼──────────┼─────────┤
-   │ orders     │ month  │ DATE      │ true     │ []       │         │
-   │ orders     │ region │ VARCHAR   │ true     │ []       │         │
-   │ orders     │ status │ VARCHAR   │ false    │ []       │         │
+   │ o          │ month  │ DATE      │ true     │ []       │         │
+   │ o          │ region │ VARCHAR   │ true     │ []       │         │
+   │ o          │ status │ VARCHAR   │ false    │ []       │         │
    └────────────┴────────┴───────────┴──────────┴──────────┴─────────┘
 
 In this example, ``region`` is required because it appears in ``EXCLUDING`` (it defines the partition boundary), and ``month`` is required because it appears in ``ORDER BY`` (it defines the window ordering). The ``status`` dimension is optional -- it can be included in the query but is not referenced by the window specification.
@@ -312,7 +324,7 @@ Narrow the results further by name pattern. ``LIKE`` is case-insensitive:
    ┌────────────┬────────┬───────────┬──────────┬──────────┬─────────┐
    │ table_name │ name   │ data_type │ required │ synonyms │ comment │
    ├────────────┼────────┼───────────┼──────────┼──────────┼─────────┤
-   │ customers  │ region │ VARCHAR   │ false    │ []       │         │
+   │ c          │ region │ VARCHAR   │ false    │ []       │         │
    └────────────┴────────┴───────────┴──────────┴──────────┴─────────┘
 
 ``STARTS WITH`` is case-sensitive:
@@ -326,7 +338,7 @@ Narrow the results further by name pattern. ``LIKE`` is case-insensitive:
    ┌────────────┬───────────────┬───────────┬──────────┬──────────┬─────────┐
    │ table_name │ name          │ data_type │ required │ synonyms │ comment │
    ├────────────┼───────────────┼───────────┼──────────┼──────────┼─────────┤
-   │ customers  │ customer_name │ VARCHAR   │ false    │ []       │         │
+   │ c          │ customer_name │ VARCHAR   │ false    │ []       │         │
    └────────────┴───────────────┴───────────┴──────────┴──────────┴─────────┘
 
 ``LIMIT`` applies after the rows are sorted by dimension name:
@@ -340,9 +352,9 @@ Narrow the results further by name pattern. ``LIKE`` is case-insensitive:
    ┌────────────┬───────────────┬───────────┬──────────┬──────────┬─────────┐
    │ table_name │ name          │ data_type │ required │ synonyms │ comment │
    ├────────────┼───────────────┼───────────┼──────────┼──────────┼─────────┤
-   │ customers  │ customer_name │ VARCHAR   │ false    │ []       │         │
-   │ orders     │ order_date    │ DATE      │ false    │ []       │         │
-   │ customers  │ region        │ VARCHAR   │ false    │ []       │         │
+   │ c          │ customer_name │ VARCHAR   │ false    │ []       │         │
+   │ o          │ order_date    │ DATE      │ false    │ []       │         │
+   │ c          │ region        │ VARCHAR   │ false    │ []       │         │
    └────────────┴───────────────┴───────────┴──────────┴──────────┴─────────┘
 
 **Derived metrics inherit source tables:**
@@ -372,7 +384,7 @@ Narrow the results further by name pattern. ``LIKE`` is case-insensitive:
    ┌────────────┬───────────────┬───────────┬──────────┬──────────┬─────────┐
    │ table_name │ name          │ data_type │ required │ synonyms │ comment │
    ├────────────┼───────────────┼───────────┼──────────┼──────────┼─────────┤
-   │ customers  │ customer_name │ VARCHAR   │ false    │ []       │         │
+   │ c          │ customer_name │ VARCHAR   │ false    │ []       │         │
    └────────────┴───────────────┴───────────┴──────────┴──────────┴─────────┘
 
 The derived metric ``double_total`` depends on ``order_total`` (source: ``orders``). The extension traces this dependency and applies the same reachability rules as if querying ``order_total`` directly.

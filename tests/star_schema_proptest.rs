@@ -52,6 +52,14 @@
 //! (`q.sid -> s.id`, dimension `scat`), puts a chain edge whose left side is
 //! itself a chain table under the same check.
 //!
+//! Phase 8.1 (the v0.19.0 review's coverage gap 2) writes every member
+//! expression bare in about half the cases (`sum(v)`, `pcat`; [`bare_twin`]),
+//! with the tables' columns recorded as CREATE records them, and gives every
+//! table a decoy column of each member column it lacks. The bare-column pass
+//! (TECH-DEBT #83) must read each column from its member's own table, under a
+//! role's scoped alias for `p` and at each grain; reading a decoy shows in
+//! the numbers, and before #83 the shared names were ambiguous.
+//!
 //! Phase 6.4 reads any of the five tables through an INLINE QUERY
 //! (`alias AS (<query>)`) instead of by name, chosen per case. The query reads
 //! `<x>_src`, which holds every row of `<x>` twice, once marked as noise, and
@@ -114,9 +122,46 @@ struct Instance {
 ///
 /// `pcat` (Phase 6.3) is on the role-played table `p`, and `qcat` (6.3b) on
 /// `q`, reached only through `p`; `scat` is on `s`, one hop further.
-const DIMS: [&str; 10] = [
-    "td", "ucat", "uwd", "etd", "eucat", "uw1", "tv1", "pcat", "qcat", "scat",
+///
+/// `sqtd` and `squcat` (Phase 8.2b) are expression items holding an
+/// uncorrelated subquery over `sq_keys` (0, 2 and a NULL), on the child and
+/// the parent: an `IN` list without the NULL, so that `t.d` of 1 gives
+/// `false` beside `true` and a NULL group, and a scalar `max`, which skips it.
+///
+/// `wtd` and `wucat` (Phase 8.3) are declared dimensions holding a window
+/// function, on the child (`DENSE_RANK() OVER (ORDER BY t.d)`) and the parent
+/// (`COUNT(*) OVER (PARTITION BY u.ucat)`). Each is computed over every row of
+/// its table, before the predicate and the joins, which the oracle writes as a
+/// correlated count over the whole table ([`WTD_ORACLE`], [`WUCAT_ORACLE`]).
+///
+/// `wtu` (Phase 8.3) is a window dimension on the child that reads the parent:
+/// `COUNT(*) OVER (PARTITION BY u.ucat)`, the child rows sharing the row's
+/// parent category. Its table is read as `t LEFT JOIN u` inside the derived
+/// table, before the query's own joins and predicate ([`WTU_ORACLE`]).
+const DIMS: [&str; 15] = [
+    "td", "ucat", "uwd", "etd", "eucat", "uw1", "tv1", "pcat", "qcat", "scat", "sqtd", "squcat",
+    "wtd", "wucat", "wtu",
 ];
+
+/// `wtd`, written out independently: one more than the number of distinct
+/// `d` below the row's, over the whole of `t`; a NULL `d` sorts last. A parent
+/// that no child row references (`u LEFT JOIN t` across the bridge, where a
+/// matched row's `fk` is the parent's id) has none.
+const WTD_ORACLE: &str = "(CASE WHEN t.fk IS NULL AND u.id IS NOT NULL THEN NULL \
+     WHEN t.d IS NULL THEN (SELECT count(DISTINCT t2.d) FROM t t2) + 1 \
+     ELSE (SELECT count(DISTINCT t2.d) FROM t t2 WHERE t2.d < t.d) + 1 END)";
+
+/// `wucat`, written out independently: the number of rows of `u` with the
+/// row's `ucat`, NULL for a child row that reaches no parent.
+const WUCAT_ORACLE: &str = "(CASE WHEN u.id IS NULL THEN NULL ELSE \
+     (SELECT count(*) FROM u u2 WHERE u2.ucat IS NOT DISTINCT FROM u.ucat) END)";
+
+/// `wtu`, written out independently: the number of rows of `t LEFT JOIN u`
+/// whose parent category is the row's (a child reaching no parent has a NULL
+/// one), NULL for a parent that no child row references.
+const WTU_ORACLE: &str = "(CASE WHEN t.fk IS NULL AND u.id IS NOT NULL THEN NULL ELSE \
+     (SELECT count(*) FROM t t2 LEFT JOIN u u2 ON t2.fk = u2.id \
+     WHERE u2.ucat IS NOT DISTINCT FROM u.ucat) END)";
 
 /// Whether a dimension is on `p` or reached only through it, so its path comes
 /// from the metrics' `USING`.
@@ -145,8 +190,11 @@ fn is_role_dim(name: &str) -> bool {
 /// an aggregate with a `FILTER` clause, which belongs to its aggregate.
 ///
 /// `ct_p1`, `sv_p2` and `dp` (Phase 6.3) name their path to `p` ([`USING_METS`]).
-const METS: [&str; 12] = [
-    "sv", "ct", "sw", "svf", "dsv", "esv", "esw", "edsv", "esvf", "ct_p1", "sv_p2", "dp",
+///
+/// `swv` (Phase 8.3) aggregates the window fact `wv` (`SUM(t.v) OVER
+/// (PARTITION BY t.d)`), each row's partition total over the whole of `t`.
+const METS: [&str; 13] = [
+    "sv", "ct", "sw", "svf", "dsv", "esv", "esw", "edsv", "esvf", "ct_p1", "sv_p2", "dp", "swv",
 ];
 
 /// The metrics that name a path to the role-played `p`: `ct_p1` through `p1`,
@@ -170,6 +218,8 @@ fn item_text(name: &str) -> String {
         "esw" => "max(uw1) AS esw",
         "edsv" => "sv + ct AS edsv",
         "esvf" => "sum(tv1) FILTER (WHERE td > 0) AS esvf",
+        "sqtd" => "td IN (SELECT k FROM sq_keys WHERE k IS NOT NULL) AS sqtd",
+        "squcat" => "ucat + (SELECT max(k) FROM sq_keys) AS squcat",
         other => other,
     }
     .to_string()
@@ -182,7 +232,7 @@ fn is_parent_metric(name: &str) -> bool {
 
 /// Whether a dimension lives on the CHILD (`t`), below the parent's grain.
 fn is_child_dim(name: &str) -> bool {
-    matches!(name, "td" | "etd" | "tv1")
+    matches!(name, "td" | "etd" | "tv1" | "sqtd" | "wtd" | "wtu")
 }
 
 /// Members a generated `where_clause` may name (PBT-6), and which side of the
@@ -209,6 +259,9 @@ enum WMember {
     /// declared table (`u`, safe) and `check_referenced_fact_fan_traps` is
     /// handed the queried members, never the predicate's.
     Fchain,
+    /// Phase 8.3: the child's window dimension `wtd`, computed over all of
+    /// `t` before the predicate filters it.
+    Wtd,
 }
 
 impl WMember {
@@ -220,6 +273,7 @@ impl WMember {
             WMember::Ftd => "ftd",
             WMember::Fucat => "fucat",
             WMember::Fchain => "fchain",
+            WMember::Wtd => "wtd",
         }
     }
 
@@ -233,6 +287,7 @@ impl WMember {
             // The fact written out independently, parenthesized at the
             // reference site exactly as the splice must parenthesize it.
             WMember::Fchain => "((t.v + 1) > 0)",
+            WMember::Wtd => WTD_ORACLE,
         }
     }
 
@@ -246,13 +301,16 @@ impl WMember {
     /// What matters is which tables the resolved predicate names, not where the
     /// member's name was written down — that mismatch is the whole bug.
     fn is_child_side(self) -> bool {
-        matches!(self, WMember::Td | WMember::Ftd | WMember::Fchain)
+        matches!(
+            self,
+            WMember::Td | WMember::Ftd | WMember::Fchain | WMember::Wtd
+        )
     }
 
     /// Whether the member is a bare column reference (so it can carry a
     /// comparison operator) as opposed to a self-contained boolean filter.
     fn is_comparable(self) -> bool {
-        matches!(self, WMember::Td | WMember::Ucat)
+        matches!(self, WMember::Td | WMember::Ucat | WMember::Wtd)
     }
 
     /// Whether the member reaches its tables through a FACT reference (EXP-27)
@@ -318,6 +376,15 @@ impl Pred {
         }
     }
 
+    /// Whether the predicate names `member` (generator-coverage guard).
+    fn mentions(&self, member: WMember) -> bool {
+        match self {
+            Pred::Cmp(m, _, _) | Pred::Filter(m) => *m == member,
+            Pred::And(a, b) | Pred::Or(a, b) => a.mentions(member) || b.mentions(member),
+            Pred::Not(a) => a.mentions(member),
+        }
+    }
+
     /// Whether any named member reaches its table through a fact chain
     /// (EXP-27) — the generator-coverage guard for the `Fchain` arm.
     fn references_fact_chain(&self) -> bool {
@@ -334,7 +401,7 @@ impl Pred {
 fn arb_pred() -> impl Strategy<Value = Pred> {
     let leaf = prop_oneof![
         3 => (
-            prop_oneof![Just(WMember::Td), Just(WMember::Ucat)],
+            prop_oneof![Just(WMember::Td), Just(WMember::Ucat), Just(WMember::Wtd)],
             prop_oneof![Just("<"), Just("<="), Just("="), Just("<>"), Just(">="), Just(">")],
             -1i64..=3,
         ).prop_map(|(m, op, k)| Pred::Cmp(m, op, k)),
@@ -364,6 +431,93 @@ struct Case {
     /// Phase 6.4: which of [`TABLES`] the definition reads through an inline
     /// query, by position.
     inline: Vec<bool>,
+    /// Phase 8.1: every member expression written bare, with the tables'
+    /// columns recorded ([`bare_twin`]).
+    bare: bool,
+}
+
+/// The definition a case queries: [`build_def`], written bare when the case
+/// is ([`bare_twin`]), with the tables it marks read inline.
+fn def_for(case: &Case) -> SemanticViewDefinition {
+    let def = build_def();
+    let def = if case.bare { bare_twin(def) } else { def };
+    with_inline_tables(def, &case.inline)
+}
+
+/// Each table's own columns, as [`make_db`] creates them before the decoys.
+const SCHEMA: [(&str, &[&str]); 5] = [
+    ("t", &["fk", "d", "v", "p1", "p2"]),
+    ("u", &["id", "ucat", "w"]),
+    ("p", &["id", "pcat", "qid"]),
+    ("q", &["id", "qcat", "sid"]),
+    ("s", &["id", "scat"]),
+];
+
+/// The physical columns the member expressions read.
+const MEMBER_COLUMNS: [&str; 7] = ["d", "v", "w", "ucat", "pcat", "qcat", "scat"];
+
+/// The value of every decoy column, far from any generated value.
+const DECOY: i64 = 1000;
+
+/// The member columns a table lacks, each of which it gets as a decoy.
+fn decoys(own: &[&str]) -> Vec<&'static str> {
+    MEMBER_COLUMNS
+        .into_iter()
+        .filter(|c| !own.contains(c))
+        .collect()
+}
+
+/// `text` with each `<table>.` qualifier of [`TABLES`] removed.
+fn strip_qualifiers(text: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let starts_word = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+        let qualifier = starts_word
+            && i + 1 < chars.len()
+            && chars[i + 1] == '.'
+            && TABLES
+                .iter()
+                .any(|t| t.starts_with(chars[i]) && t.len() == 1);
+        if qualifier {
+            i += 2;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Phase 8.1 (the v0.19.0 review's coverage gap 2): `def` with every member
+/// expression written bare (`sum(v)`, not `sum(t.v)`; `pcat`, not `p.pcat`)
+/// and each table's columns recorded as CREATE records them, decoys
+/// included: every table has a column, holding [`DECOY`], of each member
+/// column it lacks. The bare-column pass (TECH-DEBT #83) must then read each
+/// column from its member's own table, under a role's scoped alias for `p`
+/// and in each grain of the per-grain plan.
+///
+/// `wtu` keeps its `u.` qualifier: it reads another table, and a bare `ucat`
+/// in a member of `t` is `t`'s own column (its decoy), as it should be.
+fn bare_twin(mut def: SemanticViewDefinition) -> SemanticViewDefinition {
+    for d in def.dimensions.iter_mut().filter(|d| d.name != "wtu") {
+        d.expr = strip_qualifiers(&d.expr);
+    }
+    for m in &mut def.metrics {
+        m.expr = strip_qualifiers(&m.expr);
+    }
+    for f in &mut def.facts {
+        f.expr = strip_qualifiers(&f.expr);
+    }
+    def.table_columns = SCHEMA
+        .iter()
+        .map(|(t, own)| {
+            let all = own.iter().copied().chain(decoys(own));
+            ((*t).to_string(), all.map(str::to_string).collect())
+        })
+        .collect();
+    def
 }
 
 /// The definition's tables, in declaration order.
@@ -489,18 +643,30 @@ fn arb_case() -> impl Strategy<Value = Case> {
         // Phase 6.4: each table is read through its inline query in about
         // one case in three, independently, so every mix occurs.
         let inline = prop::collection::vec(prop::bool::weighted(0.35), TABLES.len());
-        (Just(inst), dim_sel, met_sel, where_pred, inline)
+        (
+            Just(inst),
+            dim_sel,
+            met_sel,
+            where_pred,
+            inline,
+            any::<bool>(),
+        )
             .prop_filter(
                 "at least one of dimensions/metrics must be selected",
-                |(_, sel_dims, sel_metrics, _, _)| !sel_dims.is_empty() || !sel_metrics.is_empty(),
+                |(_, sel_dims, sel_metrics, _, _, _)| {
+                    !sel_dims.is_empty() || !sel_metrics.is_empty()
+                },
             )
-            .prop_map(|(inst, sel_dims, sel_metrics, where_pred, inline)| Case {
-                inst,
-                sel_dims,
-                sel_metrics,
-                where_pred,
-                inline,
-            })
+            .prop_map(
+                |(inst, sel_dims, sel_metrics, where_pred, inline, bare)| Case {
+                    inst,
+                    sel_dims,
+                    sel_metrics,
+                    where_pred,
+                    inline,
+                    bare,
+                },
+            )
     })
 }
 
@@ -699,6 +865,26 @@ fn build_def() -> SemanticViewDefinition {
             is_enum: false,
             sample_values: Vec::new(),
         },
+        // Phase 8.3: window dimensions on the child and the parent.
+        Dimension {
+            name: "wtd".to_string(),
+            expr: "DENSE_RANK() OVER (ORDER BY t.d)".to_string(),
+            source_table: Some("t".to_string()),
+            ..Default::default()
+        },
+        Dimension {
+            name: "wucat".to_string(),
+            expr: "COUNT(*) OVER (PARTITION BY u.ucat)".to_string(),
+            source_table: Some("u".to_string()),
+            ..Default::default()
+        },
+        // Phase 8.3: a window dimension on the child reading the parent.
+        Dimension {
+            name: "wtu".to_string(),
+            expr: "COUNT(*) OVER (PARTITION BY u.ucat)".to_string(),
+            source_table: Some("t".to_string()),
+            ..Default::default()
+        },
     ];
     let using_metric = |name: &str, expr: &str, source: Option<&str>, using: &[&str]| Metric {
         name: name.to_string(),
@@ -731,6 +917,8 @@ fn build_def() -> SemanticViewDefinition {
         using_metric("ct_p1", "count(*)", Some("t"), &["t_p1"]),
         using_metric("sv_p2", "t.sv", Some("t"), &["t_p2"]),
         base_metric("dp", "ct_p1 + sv_p2", None),
+        // Phase 8.3: over the window fact `wv`.
+        base_metric("swv", "sum(t.wv)", Some("t")),
     ];
     let role = |name: &str, fk: &str| Join {
         from_alias: "t".to_string(),
@@ -741,6 +929,7 @@ fn build_def() -> SemanticViewDefinition {
         cardinality: Cardinality::ManyToOne,
         asof: None,
         range_end: None,
+        generated_name: false,
     };
     let joins = vec![
         Join {
@@ -752,6 +941,7 @@ fn build_def() -> SemanticViewDefinition {
             cardinality: Cardinality::ManyToOne,
             asof: None,
             range_end: None,
+            generated_name: false,
         },
         role("t_p1", "p1"),
         role("t_p2", "p2"),
@@ -764,6 +954,7 @@ fn build_def() -> SemanticViewDefinition {
             cardinality: Cardinality::ManyToOne,
             asof: None,
             range_end: None,
+            generated_name: false,
         },
         Join {
             from_alias: "q".to_string(),
@@ -774,6 +965,7 @@ fn build_def() -> SemanticViewDefinition {
             cardinality: Cardinality::ManyToOne,
             asof: None,
             range_end: None,
+            generated_name: false,
         },
     ];
     SemanticViewDefinition {
@@ -810,6 +1002,13 @@ fn build_def() -> SemanticViewDefinition {
                 tags: Vec::new(),
                 sample_values: Vec::new(),
             },
+            // Phase 8.3: a window fact, each row's total over its `d`.
+            Fact {
+                name: "wv".to_string(),
+                expr: "SUM(t.v) OVER (PARTITION BY t.d)".to_string(),
+                source_table: Some("t".to_string()),
+                ..Default::default()
+            },
         ],
         materializations: vec![],
         created_on: None,
@@ -835,7 +1034,8 @@ fn make_db(inst: &Instance, inline: &[bool]) -> duckdb::Connection {
          CREATE TABLE p (id INTEGER, pcat INTEGER, qid INTEGER); \
          CREATE TABLE q (id INTEGER, qcat INTEGER, sid INTEGER); \
          CREATE TABLE s (id INTEGER, scat INTEGER); \
-         CREATE TABLE t (fk INTEGER, d INTEGER, v INTEGER, p1 INTEGER, p2 INTEGER);",
+         CREATE TABLE t (fk INTEGER, d INTEGER, v INTEGER, p1 INTEGER, p2 INTEGER); \
+         CREATE TABLE sq_keys AS SELECT * FROM (VALUES (0), (2), (NULL)) v(k);",
     )
     .expect("create tables");
 
@@ -894,6 +1094,16 @@ fn make_db(inst: &Instance, inline: &[bool]) -> duckdb::Connection {
         .collect();
     conn.execute_batch(&format!("INSERT INTO s VALUES {};", values.join(",")))
         .expect("insert s rows");
+    // Phase 8.1: the decoys, after the rows, so every row holds `DECOY` in
+    // them; an inline table's source copies them.
+    for (table, own) in SCHEMA {
+        for d in decoys(own) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {d} INTEGER DEFAULT {DECOY};"
+            ))
+            .expect("add a decoy column");
+        }
+    }
     // Phase 6.4: what an inline-query table reads, every row twice, the
     // second copy marked as noise for the query to drop. The table itself is
     // the oracle's alone.
@@ -925,6 +1135,13 @@ fn child_dim_item(name: &str) -> String {
         // TECH-DEBT #76: the expression items, written out independently.
         "etd" => "t.d * 2 + 1 AS etd".to_string(),
         "eucat" => "coalesce(u.ucat, -1) + (u.w + 1) AS eucat".to_string(),
+        // Phase 8.2b: the subqueries, written out in place.
+        "sqtd" => "t.d IN (SELECT k FROM sq_keys WHERE k IS NOT NULL) AS sqtd".to_string(),
+        "squcat" => "u.ucat + (SELECT max(k) FROM sq_keys) AS squcat".to_string(),
+        // Phase 8.3: the windows, over the whole tables.
+        "wtd" => format!("{WTD_ORACLE} AS wtd"),
+        "wucat" => format!("{WUCAT_ORACLE} AS wucat"),
+        "wtu" => format!("{WTU_ORACLE} AS wtu"),
         // Facts grouped on in DIMENSIONS, written out independently.
         "uw1" => "u.w + 1 AS uw1".to_string(),
         "tv1" => "t.v + 1 AS tv1".to_string(),
@@ -977,6 +1194,9 @@ fn child_grain_sql(case: &Case) -> String {
             "ct_p1" => "count(*) AS ct_p1".to_string(),
             "sv_p2" => "sum(t.v) AS sv_p2".to_string(),
             "dp" => "count(*) + sum(t.v) AS dp".to_string(),
+            // Phase 8.3: each row's partition total over the whole of `t`.
+            "swv" => "sum((SELECT sum(t2.v) FROM t t2 WHERE t2.d IS NOT DISTINCT FROM t.d)) AS swv"
+                .to_string(),
             other => unreachable!("unexpected child-grain metric {other}"),
         })
         .collect();
@@ -1088,6 +1308,8 @@ fn parent_dim_items(case: &Case) -> Vec<String> {
             "uwd" => Some("u.w + 1 AS uwd".to_string()),
             "eucat" => Some("coalesce(u.ucat, -1) + (u.w + 1) AS eucat".to_string()),
             "uw1" => Some("u.w + 1 AS uw1".to_string()),
+            "squcat" => Some("u.ucat + (SELECT max(k) FROM sq_keys) AS squcat".to_string()),
+            "wucat" => Some(format!("{WUCAT_ORACLE} AS wucat")),
             _ => None,
         })
         .collect()
@@ -1303,10 +1525,11 @@ proptest! {
         inst in arb_instance(),
         sel_dims in prop::sample::subsequence(vec![7usize, 8, 9], 1..=3),
         inline in prop::collection::vec(prop::bool::weighted(0.35), TABLES.len()),
+        bare in any::<bool>(),
     ) {
-        let case = Case { inst, sel_dims, sel_metrics: vec![], where_pred: None, inline };
+        let case = Case { inst, sel_dims, sel_metrics: vec![], where_pred: None, inline, bare };
         prop_assert!(is_role_only(&case));
-        let def = with_inline_tables(build_def(), &case.inline);
+        let def = def_for(&case);
         let req = QueryRequest {
             // PIN: every filterable member is on `t` or `u`, below `p`, so a filter would make the query cross one of `t`'s two relationships to `p` (refused as ambiguous, Snowflake's R7); `star_join_fence_and_aggregation` varies the filter.
             where_clause: None,
@@ -1344,14 +1567,15 @@ proptest! {
     #[test]
     fn parent_dimensions_alone_list_their_own_rows(
         inst in arb_instance(),
-        sel_dims in prop::sample::subsequence(vec![1usize, 2, 4, 5], 1..=4),
+        sel_dims in prop::sample::subsequence(vec![1usize, 2, 4, 5, 11], 1..=5),
         where_pred in prop_oneof![
             1 => Just(None),
             2 => arb_pred().prop_filter("a filter on u", |p| !p.touches_child()).prop_map(Some),
         ],
         inline in prop::collection::vec(prop::bool::weighted(0.35), TABLES.len()),
+        bare in any::<bool>(),
     ) {
-        let case = Case { inst, sel_dims, sel_metrics: vec![], where_pred, inline };
+        let case = Case { inst, sel_dims, sel_metrics: vec![], where_pred, inline, bare };
         let items = RequestItems::parse(
             &case.sel_dims.iter().map(|&i| item_text(DIMS[i])).collect::<Vec<_>>(),
             &[],
@@ -1359,7 +1583,7 @@ proptest! {
             &[],
         )
         .expect("the pool's items parse");
-        let stored = with_inline_tables(build_def(), &case.inline);
+        let stored = def_for(&case);
         let lowered = lower_expression_items("star", &stored, items, &Default::default())
             .unwrap_or_else(|e| panic!("the pool's expression items lower: {e:?}"));
         let def = lowered.def.clone().unwrap_or(stored);
@@ -1376,6 +1600,7 @@ proptest! {
             facts: vec![],
         };
         let expanded = expand("star", &def, &req)
+            .map(|sql| lowered.with_ctes(&sql))
             .map_err(|e| TestCaseError::fail(format!("refused: {e}")))?;
         let renamed = lowered
             .items
@@ -1420,7 +1645,7 @@ proptest! {
             &[],
         )
         .expect("the pool's items parse");
-        let stored = with_inline_tables(build_def(), &case.inline);
+        let stored = def_for(&case);
         let lowered = lower_expression_items("star", &stored, items, &Default::default())
             .unwrap_or_else(|e| panic!("the pool's expression items lower: {e:?}"));
         let def = lowered.def.clone().unwrap_or(stored);
@@ -1445,7 +1670,7 @@ proptest! {
         let selects_pcat = case.sel_dims.iter().any(|&i| is_role_dim(DIMS[i]));
         let every_metric_names_p = !case.sel_metrics.is_empty()
             && case.sel_metrics.iter().all(|&i| names_p_path(METS[i]));
-        let result = expand("star", &def, &req);
+        let result = expand("star", &def, &req).map(|sql| lowered.with_ctes(&sql));
         // Dimensions on `p` and above alone are answered from `p`'s rows and
         // need no path: `role_played_tables_alone_list_their_own_rows`.
         if is_role_only(&case) {
@@ -1591,15 +1816,26 @@ fn generator_reaches_both_where_clause_branches() {
     let mut svf_and_dsv_oracled = 0usize;
     // `uw1` / `tv1`: facts grouped on in DIMENSIONS, lowered like the
     // expression items.
-    const EXPRESSION_ITEMS: [&str; 8] =
-        ["etd", "eucat", "esv", "esw", "edsv", "esvf", "uw1", "tv1"];
-    let mut expression_oracled = [0usize; 8];
+    const EXPRESSION_ITEMS: [&str; 10] = [
+        "etd", "eucat", "esv", "esw", "edsv", "esvf", "uw1", "tv1", "sqtd", "squcat",
+    ];
+    let mut expression_oracled = [0usize; 10];
+    // Phase 8.3: each window member oracled, and oracled under a predicate,
+    // which the window must not see; and the window dimension in a predicate.
+    const WINDOW_MEMBERS: [&str; 4] = ["wtd", "wucat", "swv", "wtu"];
+    let mut window_oracled = [0usize; 4];
+    let mut window_pred_oracled = [0usize; 4];
+    let mut wtd_in_pred_oracled = 0usize;
     let mut expression_bridged = 0usize;
     // Phase 6.3: `pcat` both refused and oracled, the oracled cases including
     // both paths at once and the metric-over-metric `sv_p2`.
     let mut pcat_refused = 0usize;
     let mut pcat_oracled = 0usize;
     let mut pcat_both_paths_oracled = 0usize;
+    // Phase 8.1: bare-column cases compared with the oracle, those grouping
+    // by `pcat` along a role, and those carrying the parent metric (its own
+    // grain).
+    let (mut bare_oracled, mut bare_pcat_oracled, mut bare_parent_oracled) = (0usize, 0, 0);
     let mut pcat_sv_p2_oracled = 0usize;
     let mut using_without_pcat_oracled = 0usize;
     // Phase 6.3b: `qcat`, past the role-played table, refused and oracled, the
@@ -1613,7 +1849,10 @@ fn generator_reaches_both_where_clause_branches() {
     let mut inline_read_oracled = [0usize; 5];
     let mut distinct: HashSet<String> = HashSet::new();
 
-    for _ in 0..400 {
+    // 600 draws since Phase 8.2b's two subquery dimensions widened the pool,
+    // which spreads the same draws over more dimension sets, and 700 since
+    // Phase 8.3's window members widened it again.
+    for _ in 0..700 {
         let case = arb_case()
             .new_tree(&mut runner)
             .expect("strategy must produce a value")
@@ -1646,6 +1885,11 @@ fn generator_reaches_both_where_clause_branches() {
         }
         if selects_scat && oracled && both_paths {
             scat_both_paths_oracled += 1;
+        }
+        if case.bare && oracled {
+            bare_oracled += 1;
+            bare_pcat_oracled += usize::from(selects_pcat);
+            bare_parent_oracled += usize::from(selects_parent_metric);
         }
         if selects_pcat && oracled {
             pcat_oracled += 1;
@@ -1696,6 +1940,23 @@ fn generator_reaches_both_where_clause_branches() {
         }
         if oracled && has("esw") && selects_child_dim {
             expression_bridged += 1;
+        }
+        for (k, name) in WINDOW_MEMBERS.iter().enumerate() {
+            let picked = case.sel_dims.iter().any(|&i| DIMS[i] == *name) || has(name);
+            if picked && oracled {
+                window_oracled[k] += 1;
+                if case.where_pred.is_some() {
+                    window_pred_oracled[k] += 1;
+                }
+            }
+        }
+        if oracled
+            && case
+                .where_pred
+                .as_ref()
+                .is_some_and(|p| p.mentions(WMember::Wtd))
+        {
+            wtd_in_pred_oracled += 1;
         }
         match &case.where_pred {
             None => without_pred += 1,
@@ -1800,10 +2061,28 @@ fn generator_reaches_both_where_clause_branches() {
              TECH-DEBT #76 has no randomized coverage for it"
         );
     }
+    for (k, name) in WINDOW_MEMBERS.iter().enumerate() {
+        assert!(
+            window_oracled[k] > 0 && window_pred_oracled[k] > 0,
+            "the window member `{name}` was oracled {} times, {} of them under a \
+             predicate; Phase 8.3 has no randomized coverage for it",
+            window_oracled[k],
+            window_pred_oracled[k]
+        );
+    }
+    assert!(
+        wtd_in_pred_oracled > 0,
+        "the window dimension `wtd` never reached the oracle inside a predicate"
+    );
     assert!(
         expression_bridged > 0,
         "the parent-grain expression metric `esw` was never oracled with a child \
          dimension, so an expression item is never taken across the bridge"
+    );
+    assert!(
+        bare_oracled >= 100 && bare_pcat_oracled >= 10 && bare_parent_oracled >= 30,
+        "bare-column cases oracled {bare_oracled}, by pcat {bare_pcat_oracled}, with the \
+         parent metric {bare_parent_oracled}"
     );
     assert!(
         pcat_refused > 0 && pcat_oracled > 0,
