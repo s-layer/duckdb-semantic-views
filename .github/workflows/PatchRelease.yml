@@ -1,0 +1,172 @@
+name: Patch Release
+
+# Publishes a patch of the last release that carries only a DuckDB bump, so the
+# community registry gets a build for a new DuckDB without waiting for main's
+# unreleased work to be ready.
+#
+# The registry builds the commit in description.yml's `repo.ref`. When DuckDB ships
+# a release that commit doesn't compile against, the registry has no build for it
+# until we publish one (v0.20.0 and DuckDB 2.0.1). The Version Monitor opens the
+# bump PR; when that merges and moves `.duckdb-version` on main, this workflow:
+#
+#   plan -> cherry-pick the bump onto release/vX.Y.x (from the vX.Y.Z tag on first
+#   use) -> build + sqllogictest -> push the branch -> PublishExtension.yml on that
+#   branch (vX.Y.Z+1, tag, registry PR) -> record the patch on main
+#
+# It skips when the last release already has the new pin. When the bump doesn't
+# apply to the release without main's other changes, or the build fails, it opens
+# an issue and publishes nothing; carry the commits by hand with a dispatch
+# (`commits`), or release main instead.
+#
+# The patch's release notes are one CHANGELOG line, "Built for DuckDB <pin>.". The
+# git logic is scripts/patch_release.py, guarded by tests/patch_release_script.rs.
+# Publishing runs PublishExtension.yml in the `release` environment, so a required
+# reviewer there gates it as it gates a manual publish.
+
+on:
+  push:
+    branches: [main]
+    paths: ['.duckdb-version']
+  workflow_dispatch:
+    inputs:
+      commits:
+        description: "main commits to carry, oldest first, space-separated. Default: the head of main."
+        default: ""
+      dry_run:
+        description: "Cherry-pick, build and test, but push, tag and publish nothing."
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: patch-release
+  cancel-in-progress: false
+
+jobs:
+  cut:
+    name: Cut the patch on the release branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+      branch: ${{ steps.plan.outputs.branch }}
+      version: ${{ steps.plan.outputs.version }}
+      pin: ${{ steps.plan.outputs.pin }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0          # every tag and release branch
+          submodules: recursive
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Plan
+        id: plan
+        env:
+          COMMITS: ${{ inputs.commits || github.sha }}
+        run: |
+          python3 scripts/patch_release.py plan $COMMITS > "$RUNNER_TEMP/plan.json"
+          cat "$RUNNER_TEMP/plan.json"
+          for k in skip branch base version pin; do
+            echo "$k=$(jq -r ".$k // empty" "$RUNNER_TEMP/plan.json")" >> "$GITHUB_OUTPUT"
+          done
+          echo "commits=$COMMITS" >> "$GITHUB_OUTPUT"
+
+      - name: Nothing to do
+        if: steps.plan.outputs.skip != ''
+        run: echo "::notice::No patch release - ${{ steps.plan.outputs.skip }}"
+
+      - name: Cherry-pick onto the release branch
+        if: steps.plan.outputs.skip == ''
+        env:
+          BASE: ${{ steps.plan.outputs.base }}
+          BRANCH: ${{ steps.plan.outputs.branch }}
+          PIN: ${{ steps.plan.outputs.pin }}
+          COMMITS: ${{ steps.plan.outputs.commits }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python3 scripts/patch_release.py apply "$BASE" "$BRANCH" "$PIN" $COMMITS
+          git submodule update --init --recursive
+          git --no-pager log --oneline -3
+          git --no-pager diff --stat HEAD^
+
+      - name: Install just
+        if: steps.plan.outputs.skip == ''
+        uses: extractions/setup-just@v4.0.0
+
+      - name: Install pinned Rust toolchain
+        if: steps.plan.outputs.skip == ''
+        uses: ./.github/actions/setup-pinned-rust
+
+      - name: Build and test against the new DuckDB
+        if: steps.plan.outputs.skip == ''
+        run: |
+          # The same gate the Version Monitor runs on its bump: pin consistency,
+          # then the extension build and sqllogictest.
+          SV_SKIP_CPP_BUILD=1 cargo test --lib --no-default-features --features extension
+          make configure && make release && make test_release
+
+      - name: Push the release branch
+        if: steps.plan.outputs.skip == '' && (github.event_name == 'push' || !inputs.dry_run)
+        run: git push origin "HEAD:refs/heads/${{ steps.plan.outputs.branch }}"
+
+      - name: Open an issue
+        if: failure() && steps.plan.outputs.skip == ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PIN: ${{ steps.plan.outputs.pin }}
+          BRANCH: ${{ steps.plan.outputs.branch }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          COMMITS: ${{ steps.plan.outputs.commits }}
+        run: |
+          RUN="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          gh api "repos/${{ github.repository }}/issues" \
+            -f title="Patch release for DuckDB ${PIN:-?} needs a hand" \
+            -f body="PatchRelease.yml could not cut v${VERSION:-?} on \`${BRANCH:-?}\` from main's ${COMMITS}: the commits didn't apply to the last release, or the build or tests failed. Nothing was pushed or published. See $RUN.
+
+          Fix it by dispatching Patch Release with the commits that make the release build (\`commits\`, oldest first), or by releasing main with PublishExtension.yml. Until then the community registry may have no build for DuckDB ${PIN:-?}." \
+            --jq .html_url
+
+  publish:
+    name: Publish the patch
+    needs: cut
+    if: needs.cut.outputs.skip == '' && (github.event_name == 'push' || !inputs.dry_run)
+    uses: ./.github/workflows/PublishExtension.yml
+    with:
+      version: ${{ needs.cut.outputs.version }}
+      branch: ${{ needs.cut.outputs.branch }}
+    secrets: inherit
+
+  record:
+    name: Record the patch on main
+    needs: [cut, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Copy the release notes and versions to main
+        env:
+          BRANCH: ${{ needs.cut.outputs.branch }}
+          VERSION: ${{ needs.cut.outputs.version }}
+          PIN: ${{ needs.cut.outputs.pin }}
+        run: |
+          git fetch origin "$BRANCH"
+          git show "origin/$BRANCH:CHANGELOG.md" > "$RUNNER_TEMP/CHANGELOG.md"
+          git show "origin/$BRANCH:description.yml" > "$RUNNER_TEMP/description.yml"
+          python3 scripts/patch_release.py backport "$VERSION" \
+            "$RUNNER_TEMP/CHANGELOG.md" "$RUNNER_TEMP/description.yml" "$PIN"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md Cargo.toml Cargo.lock description.yml
+          git commit -m "chore: record patch release v$VERSION on main"
+          git push origin HEAD:main

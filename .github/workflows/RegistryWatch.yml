@@ -1,0 +1,102 @@
+name: Registry Watch
+
+# Daily check that the DuckDB community-extensions registry serves semantic_views
+# for the latest DuckDB release, on every platform description.yml doesn't exclude.
+#
+# The registry builds each extension from the commit description.yml's `repo.ref`
+# names. When DuckDB ships a release that commit doesn't compile against, the
+# registry simply has no build for it: v0.20.0 didn't compile against DuckDB 2.0.1,
+# so `INSTALL semantic_views FROM community` failed on 2.0.1 for over a week before
+# anyone noticed. PatchRelease.yml normally publishes a fix when the Version
+# Monitor's bump merges; this catches everything else (a patch that failed, a
+# registry build that failed, a platform dropped).
+#
+# A build still missing GRACE_DAYS after the DuckDB release opens one issue per
+# DuckDB version, labelled `registry-watch`, and keeps its list of missing
+# platforms current. When every platform is served, the issue is closed.
+# The probing is scripts/registry_watch.py, guarded by tests/registry_watch_script.rs.
+
+on:
+  schedule:
+    - cron: '30 6 * * *'  # Daily, 06:30 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    name: Check the registry serves the latest DuckDB
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      GRACE_DAYS: '3'
+      LABEL: registry-watch
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Latest DuckDB release
+        id: duckdb
+        run: |
+          read -r TAG PUBLISHED < <(gh api repos/duckdb/duckdb/releases/latest --jq '"\(.tag_name) \(.published_at)"')
+          echo "DuckDB $TAG, published $PUBLISHED"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "published=$PUBLISHED" >> "$GITHUB_OUTPUT"
+
+      - name: Probe the registry
+        id: probe
+        env:
+          TAG: ${{ steps.duckdb.outputs.tag }}
+          PUBLISHED: ${{ steps.duckdb.outputs.published }}
+        run: |
+          python3 scripts/registry_watch.py check "$TAG" description.yml "$PUBLISHED" \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$GRACE_DAYS" > "$RUNNER_TEMP/result.json"
+          cat "$RUNNER_TEMP/result.json"
+          echo "status=$(jq -r .status "$RUNNER_TEMP/result.json")" >> "$GITHUB_OUTPUT"
+          echo "missing=$(jq -r '.missing | join(", ")' "$RUNNER_TEMP/result.json")" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the issue
+        if: steps.probe.outputs.status == 'missing'
+        env:
+          TAG: ${{ steps.duckdb.outputs.tag }}
+          PUBLISHED: ${{ steps.duckdb.outputs.published }}
+          MISSING: ${{ steps.probe.outputs.missing }}
+        run: |
+          TITLE="No semantic_views build in the community registry for DuckDB $TAG"
+          BODY="The community-extensions registry serves no semantic_views build for DuckDB $TAG (released $PUBLISHED) on: **$MISSING**. \`INSTALL semantic_views FROM community\` fails there.
+
+          The registry builds the commit in description.yml's \`repo.ref\`. The usual cause is that this commit doesn't compile against the new DuckDB. When the DuckDB Version Monitor's bump merges, PatchRelease.yml cuts a patch carrying only the bump; check its latest run. Otherwise check the registry's build for semantic_views in duckdb/community-extensions' Actions.
+
+          Opened by RegistryWatch.yml, which closes this issue once every platform is served. (Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+          NUM=$(gh api "repos/$REPO/issues?state=open&labels=$LABEL&per_page=100" \
+            --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          if [ -z "$NUM" ]; then
+            gh api "repos/$REPO/issues" -f title="$TITLE" -f body="$BODY" -f "labels[]=$LABEL" --jq .html_url
+          else
+            OLD=$(gh api "repos/$REPO/issues/$NUM" --jq .body)
+            # Only the run link changes daily; rewrite the body when the platforms do.
+            if [ "${OLD%%(Run:*}" != "${BODY%%(Run:*}" ]; then
+              gh api -X PATCH "repos/$REPO/issues/$NUM" -f body="$BODY" --silent
+              echo "updated #$NUM"
+            else
+              echo "#$NUM is current"
+            fi
+          fi
+
+      - name: Close the issue
+        if: steps.probe.outputs.status == 'ok'
+        env:
+          TAG: ${{ steps.duckdb.outputs.tag }}
+        run: |
+          TITLE="No semantic_views build in the community registry for DuckDB $TAG"
+          for NUM in $(gh api "repos/$REPO/issues?state=open&labels=$LABEL&per_page=100" \
+              --jq ".[] | select(.title == \"$TITLE\") | .number"); do
+            gh api "repos/$REPO/issues/$NUM/comments" -f body="The registry now serves semantic_views for DuckDB $TAG on every platform." --silent
+            gh api -X PATCH "repos/$REPO/issues/$NUM" -f state=closed -f state_reason=completed --silent
+            echo "closed #$NUM"
+          done

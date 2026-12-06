@@ -48,6 +48,23 @@ on:
         description: "Only open the community-extensions PR for the release already on main (Cargo.toml's version, already tagged). Use when a run tagged the release but failed to open the PR."
         type: boolean
         default: false
+  # PatchRelease.yml calls this to publish a patch from a release branch
+  # (`release/vX.Y.x`) instead of main. Same steps; only the branch differs.
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        default: ""
+      dry_run:
+        type: boolean
+        default: false
+      registry_pr_only:
+        type: boolean
+        default: false
+      branch:
+        description: "The branch to release from and push the release commits to."
+        type: string
+        default: main
 
 permissions:
   contents: write
@@ -68,7 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: main
+          ref: ${{ inputs.branch || 'main' }}
           fetch-depth: 0          # need tags + full history for changelog/compare
           # This repo's own token pushes the release commits + tag. The personal
           # CE_PUBLISH_PAT is refused for s-layer repos; it is used only below,
@@ -81,8 +98,8 @@ jobs:
         run: |
           CUR=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if [ -z "$CUR" ]; then echo "could not read version from Cargo.toml" >&2; exit 1; fi
-          IN="${{ github.event.inputs.version }}"
-          if [ "${{ github.event.inputs.registry_pr_only }}" = "true" ]; then
+          IN="${{ inputs.version }}"
+          if [ "${{ inputs.registry_pr_only }}" = "true" ]; then
             # The release is already committed and tagged: publish it as it is.
             if [ -n "$IN" ] && [ "$IN" != "$CUR" ]; then
               echo "::error::registry_pr_only publishes the version on main ($CUR), not $IN" >&2
@@ -190,7 +207,7 @@ jobs:
 
       # 4. Changelog roll + version bump in this repo --------------------------
       - name: Roll changelog and bump version
-        if: ${{ github.event.inputs.registry_pr_only != 'true' }}
+        if: ${{ !inputs.registry_pr_only }}
         run: |
           NEXT="${{ steps.ver.outputs.next }}"
           PREV_TAG="${{ steps.ver.outputs.prev_tag }}"
@@ -210,7 +227,7 @@ jobs:
       #    commit points description.yml at the tagged commit's SHA, under the key
       #    the gate chose (`ref`, or an older DuckDB line's key such as `variegata`).
       - name: Commit, tag, and push
-        if: ${{ github.event.inputs.dry_run != 'true' && github.event.inputs.registry_pr_only != 'true' }}
+        if: ${{ !inputs.dry_run && !inputs.registry_pr_only }}
         run: |
           NEXT="${{ steps.ver.outputs.next }}"
           git config user.name "github-actions[bot]"
@@ -226,14 +243,14 @@ jobs:
           git add description.yml
           git commit -m "chore: update description.yml for v$NEXT release"
 
-          git push origin main
+          git push origin "HEAD:refs/heads/${{ inputs.branch || 'main' }}"
           git push origin "v$NEXT"
           echo "RELEASE_SHA=$SHA" >> "$GITHUB_ENV"
 
       # 5b. registry_pr_only: the release is already tagged. Take its SHA from the
       #     tag and check that description.yml on main already points at it.
       - name: Find the tagged release
-        if: ${{ github.event.inputs.registry_pr_only == 'true' }}
+        if: ${{ inputs.registry_pr_only }}
         run: |
           NEXT="${{ steps.ver.outputs.next }}"
           if ! SHA=$(git rev-parse --verify --quiet "refs/tags/v$NEXT^{commit}"); then
@@ -249,7 +266,7 @@ jobs:
 
       # 6. Open the community-extensions PR from the fork ----------------------
       - name: Open community-extensions PR
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+        if: ${{ !inputs.dry_run }}
         env:
           FORK_TOKEN: ${{ steps.fork-token.outputs.token }}
           GH_TOKEN: ${{ secrets.CE_PUBLISH_PAT || secrets.VERSION_MONITOR_PAT }}
@@ -295,10 +312,10 @@ jobs:
           fi
 
       - name: Summary
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+        if: ${{ !inputs.dry_run }}
         run: |
           echo "### Published v${{ steps.ver.outputs.next }}" >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ github.event.inputs.registry_pr_only }}" = "true" ]; then
+          if [ "${{ inputs.registry_pr_only }}" = "true" ]; then
             echo "- registry PR only: used the existing tag \`v${{ steps.ver.outputs.next }}\`" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "- tag pushed: \`v${{ steps.ver.outputs.next }}\`" >> "$GITHUB_STEP_SUMMARY"
