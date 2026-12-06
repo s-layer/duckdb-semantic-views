@@ -11,8 +11,10 @@ Usage (run inside the checkout):
     patch_release.py plan <commit>...
         Print a JSON plan for cherry-picking <commit>... (main commits, oldest first)
         onto the last release: `skip` (a reason, or null), `tag` (the release the line
-        was cut from), `branch`, `base` (the branch's tip if it exists on origin, else
-        the tag), `version` (the patch to cut), `pin` (DuckDB pin of the last commit)
+        was cut from), `branch`, `base` (the branch's tip if it exists on origin and
+        holds the tag, else the tag), `remote` (the branch's tip on origin, or "",
+        for the push's lease), `restarted` (true when a stale branch is restarted
+        from the tag), `version` (the patch to cut), `pin` (DuckDB pin of the last commit)
         and `base_pin`. It skips when the commits don't raise the pin above the base's.
     patch_release.py apply <base> <branch> <pin> <commit>...
         Check out <branch> at <base>, cherry-pick <commit>... without their CHANGELOG
@@ -70,7 +72,16 @@ def plan(commits: list[str]) -> dict:
     major, minor = int(m.group(1)), int(m.group(2))
     branch = f"release/v{major}.{minor}.x"
     remote = git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}", check=False)
-    base = remote or tag
+    # Build on the release branch only while it still holds the last release. When
+    # main was released on the same line after the branch's last patch (vX.Y.Z+1 cut
+    # on main), the branch is stale: building on it would drop that release's
+    # changes. Restart the line from the tag instead; every commit the branch held
+    # is behind a tag, and the push leases the old tip (`remote`) so it replaces
+    # only what plan saw.
+    on_branch = bool(remote) and (
+        subprocess.run(["git", "merge-base", "--is-ancestor", tag, remote]).returncode == 0
+    )
+    base = remote if on_branch else tag
     line_tags = [t for t in git("tag", "--list", f"v{major}.{minor}.*").split() if TAG.match(t)]
     patch = max(int(TAG.match(t).group(3)) for t in line_tags) + 1
     pin, base_pin = pin_at(last), pin_at(base)
@@ -82,6 +93,8 @@ def plan(commits: list[str]) -> dict:
         "tag": tag,
         "branch": branch,
         "base": base,
+        "remote": remote,
+        "restarted": bool(remote) and not on_branch,
         "version": f"{major}.{minor}.{patch}",
         "pin": pin,
         "base_pin": base_pin,

@@ -947,13 +947,17 @@ holds unreleased work by then, so `PatchRelease.yml` publishes a patch of the la
 1. A push to `main` that changes `.duckdb-version` (the Version Monitor's bump PR merging) starts it.
    `scripts/patch_release.py plan` finds the last `vX.Y.Z` tag before the bump, the line's branch
    `release/vX.Y.x` (cut from the tag on first use, its tip after that) and the next free patch
-   number on the line. It skips when that base already has the new pin.
+   number on the line. When `main` was released on the same line after the branch's last patch,
+   the branch no longer holds the last tag; plan then restarts it from the tag, so the patch
+   doesn't drop that release's changes. It skips when the base already has the new pin.
 2. `patch_release.py apply` cherry-picks the bump commit onto the branch without its `CHANGELOG.md`
    change (that edits `main`'s `[Unreleased]`) and adds `Built for DuckDB <pin>.` under
    `[Unreleased]` / `Changed`. A commit that needs `main`'s other changes conflicts; the run then
    opens an issue and publishes nothing.
 3. The job builds the extension and runs `make test_release`, as the Version Monitor does, and
-   pushes the branch.
+   pushes the branch with `--force-with-lease` on the tip plan saw. It pushes with
+   `VERSION_MONITOR_PAT`, because the bump commit edits `BuildAll.yml` / `BuildQuick.yml` and
+   `GITHUB_TOKEN` can't push workflow-file changes.
 4. PublishExtension runs with `branch: release/vX.Y.x`: version bump, changelog roll, tag,
    `description.yml` sync, registry PR. It runs in the `release` environment, so a required
    reviewer there gates a patch as it gates a manual publish.
@@ -975,7 +979,8 @@ are guarded by `tests/patch_release_script.rs`.
 every platform `description.yml` doesn't exclude (`scripts/registry_watch.py`, guarded by
 `tests/registry_watch_script.rs`). A build still missing 3 days after the DuckDB release opens one
 `registry-watch` issue per DuckDB version, kept current as platforms appear, and closed when all
-are served. A probe that fails for any reason other than "not found" fails the run instead of
+are served. An issue for an older DuckDB is closed as superseded once a newer release is checked
+(the registry builds only the latest). A probe that fails for any reason other than "not found" fails the run instead of
 filing an issue.
 
 The `just release` recipe automates steps 3-7 below:

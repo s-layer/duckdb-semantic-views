@@ -161,6 +161,8 @@ fn plan_cuts_the_next_patch_of_the_last_release_from_its_tag() {
     assert_eq!(p["tag"], "v0.20.0");
     assert_eq!(p["branch"], "release/v0.20.x");
     assert_eq!(p["base"], "v0.20.0");
+    assert_eq!(p["remote"], "");
+    assert_eq!(p["restarted"], false);
     assert_eq!(p["version"], "0.20.1");
     assert_eq!(p["pin"], "v2.0.1");
     assert_eq!(p["base_pin"], "v2.0.0");
@@ -187,6 +189,39 @@ fn plan_never_reuses_a_patch_already_tagged_on_the_line() {
     let p = plan(&dir, &[&bump]);
     assert_eq!(p["version"], "0.20.2");
     assert_eq!(p["base"], tip, "builds on the release branch, not the tag");
+    assert_eq!(p["remote"], tip);
+    assert_eq!(p["restarted"], false);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plan_restarts_a_release_branch_that_main_released_past() {
+    let dir = scratch("plan-stale");
+    let (feature, bump) = fixture(&dir, false);
+    // v0.20.1 was a patch on the release branch; then main itself was released
+    // as v0.20.2 (the feature), so the branch no longer holds the last release.
+    git(
+        &dir,
+        &["checkout", "-q", "-b", "release/v0.20.x", "v0.20.0"],
+    );
+    git(&dir, &["commit", "-q", "--allow-empty", "-m", "0.20.1"]);
+    git(&dir, &["tag", "v0.20.1"]);
+    let tip = git(&dir, &["rev-parse", "HEAD"]);
+    git(
+        &dir,
+        &["update-ref", "refs/remotes/origin/release/v0.20.x", &tip],
+    );
+    git(&dir, &["checkout", "-q", "main"]);
+    git(&dir, &["tag", "v0.20.2", &feature]);
+    let p = plan(&dir, &[&bump]);
+    assert_eq!(p["tag"], "v0.20.2");
+    assert_eq!(
+        p["base"], "v0.20.2",
+        "building on the stale branch would drop v0.20.2's changes"
+    );
+    assert_eq!(p["version"], "0.20.3");
+    assert_eq!(p["remote"], tip, "the push leases the tip it replaces");
+    assert_eq!(p["restarted"], true);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

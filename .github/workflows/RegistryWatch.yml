@@ -100,3 +100,19 @@ jobs:
             gh api -X PATCH "repos/$REPO/issues/$NUM" -f state=closed -f state_reason=completed --silent
             echo "closed #$NUM"
           done
+
+      - name: Close issues for older DuckDB releases
+        # The registry builds only the latest DuckDB, so an issue for an earlier
+        # release can't be fixed any more and no later run searches for its title.
+        if: steps.probe.outputs.status == 'ok' || steps.probe.outputs.status == 'missing'
+        env:
+          TAG: ${{ steps.duckdb.outputs.tag }}
+          STATUS: ${{ steps.probe.outputs.status }}
+        run: |
+          TITLE="No semantic_views build in the community registry for DuckDB $TAG"
+          for NUM in $(gh api "repos/$REPO/issues?state=open&labels=$LABEL&per_page=100" \
+              --jq ".[] | select(.title != \"$TITLE\") | .number"); do
+            gh api "repos/$REPO/issues/$NUM/comments" -f body="Superseded: DuckDB $TAG is now the latest release, and the registry builds only the latest. Its semantic_views builds are $([ "$STATUS" = ok ] && echo 'all served' || echo 'tracked in a new issue')." --silent
+            gh api -X PATCH "repos/$REPO/issues/$NUM" -f state=closed -f state_reason=not_planned --silent
+            echo "closed #$NUM"
+          done

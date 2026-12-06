@@ -62,7 +62,11 @@ jobs:
           ref: main
           fetch-depth: 0          # every tag and release branch
           submodules: recursive
-          token: ${{ secrets.GITHUB_TOKEN }}
+          # The bump commit edits BuildAll.yml / BuildQuick.yml (the monitor rewrites
+          # their duckdb_version), and GitHub refuses a push that changes a workflow
+          # file from a token without the `workflows` scope, which GITHUB_TOKEN can't
+          # have. Push the release branch with the monitor's PAT, as the monitor does.
+          token: ${{ secrets.VERSION_MONITOR_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Plan
         id: plan
@@ -71,10 +75,13 @@ jobs:
         run: |
           python3 scripts/patch_release.py plan $COMMITS > "$RUNNER_TEMP/plan.json"
           cat "$RUNNER_TEMP/plan.json"
-          for k in skip branch base version pin; do
+          for k in skip branch base remote version pin; do
             echo "$k=$(jq -r ".$k // empty" "$RUNNER_TEMP/plan.json")" >> "$GITHUB_OUTPUT"
           done
           echo "commits=$COMMITS" >> "$GITHUB_OUTPUT"
+          if [ "$(jq -r .restarted "$RUNNER_TEMP/plan.json")" = true ]; then
+            echo "::notice::$(jq -r .branch "$RUNNER_TEMP/plan.json") doesn't hold $(jq -r .tag "$RUNNER_TEMP/plan.json") (main was released on this line since its last patch); restarting it from the tag"
+          fi
 
       - name: Nothing to do
         if: steps.plan.outputs.skip != ''
@@ -113,7 +120,13 @@ jobs:
 
       - name: Push the release branch
         if: steps.plan.outputs.skip == '' && (github.event_name == 'push' || !inputs.dry_run)
-        run: git push origin "HEAD:refs/heads/${{ steps.plan.outputs.branch }}"
+        env:
+          BRANCH: ${{ steps.plan.outputs.branch }}
+          REMOTE: ${{ steps.plan.outputs.remote }}
+        # Lease the tip plan saw ("" = the branch must not exist yet): a fast-forward
+        # normally, a replacement when plan restarted a stale branch from the tag,
+        # and a refusal if anything else moved the branch meanwhile.
+        run: git push --force-with-lease="refs/heads/$BRANCH:$REMOTE" origin "HEAD:refs/heads/$BRANCH"
 
       - name: Open an issue
         if: failure() && steps.plan.outputs.skip == ''
