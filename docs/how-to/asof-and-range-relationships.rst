@@ -326,8 +326,8 @@ A range relationship becomes a ``LEFT JOIN`` whose ``ON`` condition compares the
    │ CONSTRAINT   │ campaign_dates  │ CONSTRAINT_TYPE │ DISTINCT_RANGE                                                         │
    │ CONSTRAINT   │ campaign_dates  │ START_COLUMN    │ start_date                                                             │
    │ CONSTRAINT   │ campaign_dates  │ END_COLUMN      │ end_date                                                               │
-   │ RELATIONSHIP │ signup_campaign │ TABLE           │ signups                                                                │
-   │ RELATIONSHIP │ signup_campaign │ REF_TABLE       │ campaigns                                                              │
+   │ RELATIONSHIP │ signup_campaign │ TABLE           │ s                                                                      │
+   │ RELATIONSHIP │ signup_campaign │ REF_TABLE       │ c                                                                      │
    │ RELATIONSHIP │ signup_campaign │ FOREIGN_KEY     │ ["signup_date"]                                                        │
    │ RELATIONSHIP │ signup_campaign │ REF_KEY         │ [{"start_column":"start_date","end_column":"end_date","type":"RANGE"}] │
    └──────────────┴─────────────────┴─────────────────┴────────────────────────────────────────────────────────────────────────┘
