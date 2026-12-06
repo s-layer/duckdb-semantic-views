@@ -949,7 +949,9 @@ holds unreleased work by then, so `PatchRelease.yml` publishes a patch of the la
    `release/vX.Y.x` (cut from the tag on first use, its tip after that) and the next free patch
    number on the line. When `main` was released on the same line after the branch's last patch,
    the branch no longer holds the last tag; plan then restarts it from the tag, so the patch
-   doesn't drop that release's changes. It skips when the base already has the new pin.
+   doesn't drop that release's changes, unless the branch's tip is untagged (commits no release
+   carries): then the run fails without publishing, for a person to sort out. It skips when the
+   base already has the new pin.
 2. `patch_release.py apply` cherry-picks the bump commit onto the branch without its `CHANGELOG.md`
    change (that edits `main`'s `[Unreleased]`) and adds `Built for DuckDB <pin>.` under
    `[Unreleased]` / `Changed`. A commit that needs `main`'s other changes conflicts; the run then

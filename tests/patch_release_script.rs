@@ -222,6 +222,37 @@ fn plan_restarts_a_release_branch_that_main_released_past() {
     assert_eq!(p["version"], "0.20.3");
     assert_eq!(p["remote"], tip, "the push leases the tip it replaces");
     assert_eq!(p["restarted"], true);
+    assert_eq!(p["blocked"], false, "v0.20.1 carries the old tip");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plan_refuses_to_restart_a_branch_with_unreleased_commits() {
+    let dir = scratch("plan-stale-untagged");
+    let (feature, bump) = fixture(&dir, false);
+    // The release branch has a commit no tag carries (say, a run whose publish was
+    // refused), and main was then released as v0.20.2.
+    git(
+        &dir,
+        &["checkout", "-q", "-b", "release/v0.20.x", "v0.20.0"],
+    );
+    git(
+        &dir,
+        &["commit", "-q", "--allow-empty", "-m", "unpublished fix"],
+    );
+    let tip = git(&dir, &["rev-parse", "HEAD"]);
+    git(
+        &dir,
+        &["update-ref", "refs/remotes/origin/release/v0.20.x", &tip],
+    );
+    git(&dir, &["checkout", "-q", "main"]);
+    git(&dir, &["tag", "v0.20.2", &feature]);
+    let p = plan(&dir, &[&bump]);
+    assert!(
+        p["skip"].as_str().is_some_and(|s| s.contains("untagged")),
+        "restarting would discard {tip}: {p}"
+    );
+    assert_eq!(p["blocked"], true, "a person has to sort the branch out");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

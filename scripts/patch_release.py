@@ -10,7 +10,8 @@ use) gets only the commits that moved the DuckDB pin, and is published as `vX.Y.
 Usage (run inside the checkout):
     patch_release.py plan <commit>...
         Print a JSON plan for cherry-picking <commit>... (main commits, oldest first)
-        onto the last release: `skip` (a reason, or null), `tag` (the release the line
+        onto the last release: `skip` (a reason, or null), `blocked` (true when the
+        skip needs a person: a stale release branch holds untagged commits), `tag` (the release the line
         was cut from), `branch`, `base` (the branch's tip if it exists on origin and
         holds the tag, else the tag), `remote` (the branch's tip on origin, or "",
         for the push's lease), `restarted` (true when a stale branch is restarted
@@ -82,14 +83,23 @@ def plan(commits: list[str]) -> dict:
         subprocess.run(["git", "merge-base", "--is-ancestor", tag, remote]).returncode == 0
     )
     base = remote if on_branch else tag
+    skip = None
+    blocked = bool(remote) and not on_branch and not git("tag", "--contains", remote)
+    if blocked:
+        # The branch holds commits no release carries (a fix pushed straight to it, or
+        # an earlier run whose publish was refused). Restarting would discard them.
+        skip = (
+            f"{branch} doesn't hold {tag} but its tip {remote[:12]} is untagged; "
+            "publish or drop its commits, then dispatch this workflow"
+        )
     line_tags = [t for t in git("tag", "--list", f"v{major}.{minor}.*").split() if TAG.match(t)]
     patch = max(int(TAG.match(t).group(3)) for t in line_tags) + 1
     pin, base_pin = pin_at(last), pin_at(base)
-    skip = None
-    if pin_key(pin) <= pin_key(base_pin):
+    if skip is None and pin_key(pin) <= pin_key(base_pin):
         skip = f"{base} is already built for DuckDB {base_pin} (the commits pin {pin})"
     return {
         "skip": skip,
+        "blocked": blocked,
         "tag": tag,
         "branch": branch,
         "base": base,

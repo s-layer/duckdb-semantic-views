@@ -75,7 +75,7 @@ jobs:
         run: |
           python3 scripts/patch_release.py plan $COMMITS > "$RUNNER_TEMP/plan.json"
           cat "$RUNNER_TEMP/plan.json"
-          for k in skip branch base remote version pin; do
+          for k in skip blocked branch base remote version pin; do
             echo "$k=$(jq -r ".$k // empty" "$RUNNER_TEMP/plan.json")" >> "$GITHUB_OUTPUT"
           done
           echo "commits=$COMMITS" >> "$GITHUB_OUTPUT"
@@ -85,7 +85,16 @@ jobs:
 
       - name: Nothing to do
         if: steps.plan.outputs.skip != ''
-        run: echo "::notice::No patch release - ${{ steps.plan.outputs.skip }}"
+        env:
+          SKIP: ${{ steps.plan.outputs.skip }}
+          BLOCKED: ${{ steps.plan.outputs.blocked }}
+        run: |
+          if [ "$BLOCKED" = true ]; then
+            # Fail the run so it is seen: the registry gets no build until someone acts.
+            echo "::error::No patch release - $SKIP"
+            exit 1
+          fi
+          echo "::notice::No patch release - $SKIP"
 
       - name: Cherry-pick onto the release branch
         if: steps.plan.outputs.skip == ''
