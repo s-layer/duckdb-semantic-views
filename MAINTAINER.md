@@ -190,6 +190,8 @@ fuzz/                          # Fuzz testing (independent Cargo crate; depends 
 examples/                      # Runnable Python demos — every one runs in CI via `just test-examples`
 
 scripts/                       # Build/test helpers, among them:
+├── patch_release.py           #   PatchRelease.yml: plan, cherry-pick and record a DuckDB-bump patch
+├── registry_watch.py          #   RegistryWatch.yml: is the registry serving the latest DuckDB?
 ├── run_examples.py            #   `just test-examples` runner (PASS/FAIL/SKIPPED/XFAIL per example)
 ├── run_sqllogictest.py        #   strict sqllogictest wrapper — the Makefile's TEST_RUNNER
 └── windows_crash_report.py    #   Windows only: re-runs a runner that crashed under cdb for the native stack
@@ -204,7 +206,8 @@ test/
 │                                          #   sqllogictests Windows + macOS-arm64
 ├── CodeQuality.yml IntegrationChecks.yml  #   lint+coverage / DuckLake+Python+sqllogictest
 ├── DocsCheck.yml Docs.yml                 #   docs build check (branches) / build+deploy (main)
-└── Fuzz.yml DuckDBVersionMonitor.yml PublishExtension.yml
+├── Fuzz.yml DuckDBVersionMonitor.yml PublishExtension.yml
+└── PatchRelease.yml RegistryWatch.yml  #   patch release on a DuckDB bump / daily registry check
 ```
 
 ### Data Flow
@@ -933,6 +936,55 @@ Key fields:
 > `tests/changelog_scripts.rs`. Still read the rolled section in the dry-run diff: it becomes
 > the release notes verbatim.
 
+### Patch Releases for a New DuckDB
+
+The registry builds `description.yml`'s `repo.ref` against its default DuckDB. When DuckDB ships
+a release that commit doesn't compile against, the registry has **no** build for it until we
+publish one: v0.20.0 didn't compile against DuckDB 2.0.1 (`ParseResult`'s offset and length went
+private), so `INSTALL semantic_views FROM community` failed on 2.0.1 until v0.21.0. `main` usually
+holds unreleased work by then, so `PatchRelease.yml` publishes a patch of the last release instead:
+
+1. A push to `main` that changes `.duckdb-version` (the Version Monitor's bump PR merging) starts it.
+   `scripts/patch_release.py plan` finds the last `vX.Y.Z` tag before the bump, the line's branch
+   `release/vX.Y.x` (cut from the tag on first use, its tip after that) and the next free patch
+   number on the line. When `main` was released on the same line after the branch's last patch,
+   the branch no longer holds the last tag; plan then restarts it from the tag, so the patch
+   doesn't drop that release's changes, unless the branch's tip is untagged (commits no release
+   carries): then the run fails without publishing, for a person to sort out. It skips when the
+   base already has the new pin.
+2. `patch_release.py apply` cherry-picks the bump commit onto the branch without its `CHANGELOG.md`
+   change (that edits `main`'s `[Unreleased]`) and adds `Built for DuckDB <pin>.` under
+   `[Unreleased]` / `Changed`. A commit that needs `main`'s other changes conflicts; the run then
+   opens an issue and publishes nothing.
+3. The job builds the extension and runs `make test_release`, as the Version Monitor does, and
+   pushes the branch with `--force-with-lease` on the tip plan saw. It pushes with
+   `VERSION_MONITOR_PAT`, because the bump commit edits `BuildAll.yml` / `BuildQuick.yml` and
+   `GITHUB_TOKEN` can't push workflow-file changes.
+4. PublishExtension runs with `branch: release/vX.Y.x`: version bump, changelog roll, tag,
+   `description.yml` sync, registry PR. It runs in the `release` environment, so a required
+   reviewer there gates a patch as it gates a manual publish.
+5. `patch_release.py backport` records the patch on `main`: the `[X.Y.Z+1]` section and its link
+   under `[Unreleased]`, the monitor's "DuckDB version pin bumped" bullet dropped from
+   `[Unreleased]`, `Cargo.toml` / `Cargo.lock` set to the patch version and `description.yml`'s
+   `version` and `repo:` block copied from the release. That keeps PublishExtension's assumption
+   that `main`'s `Cargo.toml` names the last release, so its next auto-bump doesn't cut the same
+   version again.
+
+A patch skips the Fable review and the doc-writer pass by design (Anentropic, 2026-12-06): it
+changes only the DuckDB pin and what the new DuckDB needs, and its release notes are the one line.
+When the fix landed on `main` in several commits, dispatch the workflow with `commits` (oldest
+first); a manual run defaults to `dry_run`, which builds and tests but pushes nothing. The scripts
+are guarded by `tests/patch_release_script.rs`.
+
+`RegistryWatch.yml` backs this up: daily, it probes
+`community-extensions.duckdb.org/<latest DuckDB>/<platform>/semantic_views.duckdb_extension.gz` for
+every platform `description.yml` doesn't exclude (`scripts/registry_watch.py`, guarded by
+`tests/registry_watch_script.rs`). A build still missing 3 days after the DuckDB release opens one
+`registry-watch` issue per DuckDB version, kept current as platforms appear, and closed when all
+are served. An issue for an older DuckDB is closed as superseded once a newer release is checked
+(the registry builds only the latest). A probe that fails for any reason other than "not found" fails the run instead of
+filing an issue.
+
 The `just release` recipe automates steps 3-7 below:
 
 1. Complete the milestone on the milestone branch
@@ -1163,7 +1215,9 @@ Do **not** set a directory-level nightly override (`rustup override set nightly`
 | **Docs** | Push to `main` | Same `-W` Sphinx build, then deploys the site to GitHub Pages. |
 | **Fuzz** | Push touching `src/**`, `fuzz/**`, or the Cargo manifests | Runs all nine fuzz targets for 10 minutes each. Detects crashes via artifact files (not exit codes), uploads them, opens a `bug`/`fuzzing` issue, and fails the job on any crash. A `changes` guard job re-checks the push's **net** diff and skips the matrix when the trigger fired only because of the push-range quirk below. |
 | **DuckDBVersionMonitor** | Weekly (Monday 09:00 UTC) + manual | Queries the DuckDB GitHub API for the latest / LTS release. If newer than the pin (a release counts as newer than a pre-release of the same version), updates the engine pin and its derived locations (never the C API pin), builds, and tests, then opens a version-bump PR on success or a breakage PR (tagging `@copilot`) on failure. |
-| **PublishExtension** | Manual (`workflow_dispatch`) only | Release automation for the Community Extension registry. Inputs: `version`, `dry_run`, and `registry_pr_only` (open the registry PR for the release already tagged on `main`). A preflight checks that the app token can push to the fork before anything is tagged. |
+| **PublishExtension** | Manual (`workflow_dispatch`), or called by PatchRelease | Release automation for the Community Extension registry. Inputs: `version`, `dry_run`, and `registry_pr_only` (open the registry PR for the release already tagged on `main`); a call also passes `branch` (default `main`) to release from a `release/vX.Y.x` branch. A preflight checks that the app token can push to the fork before anything is tagged. |
+| **PatchRelease** | Push to `main` that changes `.duckdb-version` + manual | Cuts a patch of the last release carrying only the DuckDB bump (see [Patch Releases for a New DuckDB](#patch-releases-for-a-new-duckdb)): cherry-picks it onto `release/vX.Y.x`, builds and runs sqllogictest, publishes through PublishExtension, and records the patch on `main`. Skips when the last release already has the pin; opens an issue when the bump doesn't apply or the build fails. A manual run defaults to `dry_run`. |
+| **RegistryWatch** | Daily (06:30 UTC) + manual | Checks the community registry serves `semantic_views` for the latest DuckDB release on every platform `description.yml` doesn't exclude. A build still missing 3 days after the release opens (or updates) a `registry-watch` issue for that DuckDB version; the issue is closed when every platform is served. |
 
 Most workflows also accept a manual `workflow_dispatch` trigger for debugging.
 
