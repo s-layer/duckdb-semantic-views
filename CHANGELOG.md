@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+_No unreleased changes yet._
+
+## [0.21.0] - 2026-12-06
+
 ### Changed
 
 - `SHOW SEMANTIC DIMENSIONS`, `METRICS` and `FACTS` (with or without `FOR METRIC`) and `DESCRIBE SEMANTIC VIEW` name each table by its alias from `TABLES`, as Snowflake does: `table_name`, `parent_entity`, a `TABLE` block's `object_name`, and the `TABLE` and `REF_TABLE` values of relationships, members and LOD dimension lists. They named the physical table, so two aliases of one table, such as a billing and a shipping address, read the same. `DESCRIBE`'s `BASE_TABLE_NAME` still gives each alias's physical table. A query that filters these listings by physical table name needs the alias instead.
@@ -1198,7 +1202,8 @@ Connection-lifecycle and ADBC fixes. Two downstream regressions reported against
 - `list_semantic_views()` and `describe_semantic_view()` introspection functions
 - Fuzz targets for FFI boundary testing
 
-[Unreleased]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.17.0...v0.18.0
