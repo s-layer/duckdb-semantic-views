@@ -549,7 +549,7 @@ Only the dimensions:
    ┌─────────────┬────────────┬────────────────┐
    │ object_name │ property   │ property_value │
    ├─────────────┼────────────┼────────────────┤
-   │ region      │ TABLE      │ orders         │
+   │ region      │ TABLE      │ o              │
    │ region      │ EXPRESSION │ o.region       │
    │ region      │ DATA_TYPE  │ VARCHAR        │
    └─────────────┴────────────┴────────────────┘
@@ -602,8 +602,8 @@ The relationships of a view with more than one table:
    ┌────────────────┬─────────────┬─────────────────┐
    │ object_name    │ property    │ property_value  │
    ├────────────────┼─────────────┼─────────────────┤
-   │ order_customer │ TABLE       │ orders          │
-   │ order_customer │ REF_TABLE   │ customers       │
+   │ order_customer │ TABLE       │ o               │
+   │ order_customer │ REF_TABLE   │ c               │
    │ order_customer │ FOREIGN_KEY │ ["customer_id"] │
    │ order_customer │ REF_KEY     │ ["id"]          │
    └────────────────┴─────────────┴─────────────────┘
