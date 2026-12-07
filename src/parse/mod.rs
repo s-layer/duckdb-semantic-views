@@ -34,7 +34,7 @@ mod rewrite;
 pub(crate) use rewrite::messages;
 #[cfg(any(feature = "extension", test))]
 pub(crate) use rewrite::{lower_name_only_read, lower_show};
-pub use rewrite::{plan_create, CreateMode, RewriteAction, ViewProperty};
+pub use rewrite::{plan_create, CreateMode, DocFormat, RewriteAction, ViewProperty};
 
 // ---------------------------------------------------------------------------
 // DdlKind enum

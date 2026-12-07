@@ -153,6 +153,37 @@ pub(crate) fn lower_show(
 /// `FROM YAML FILE` path smuggled its fields through a `\x01`-delimited sentinel
 /// string. Carrying the structured form removes all of that for CREATE and
 /// deletes the sentinel entirely.
+/// The format of a CREATE's document body: the native YAML (`FROM YAML`) or
+/// an Apache Ossie document (`FROM OSSIE YAML`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocFormat {
+    Yaml,
+    Ossie,
+}
+
+impl DocFormat {
+    /// The clause that introduces the document, as error messages name it.
+    #[must_use]
+    pub fn clause(self) -> &'static str {
+        match self {
+            Self::Yaml => "FROM YAML",
+            Self::Ossie => "FROM OSSIE YAML",
+        }
+    }
+
+    /// Read a document in this format as the definition of the view `name`.
+    pub fn read(
+        self,
+        name: &str,
+        text: &str,
+    ) -> Result<crate::model::SemanticViewDefinition, String> {
+        match self {
+            Self::Yaml => crate::model::SemanticViewDefinition::from_yaml_with_size_cap(name, text),
+            Self::Ossie => crate::import_ossie::definition_from_ossie(name, text),
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum RewriteAction {
     /// CREATE from an in-memory definition (AS-body, or inline `FROM YAML $$..$$`).
@@ -161,13 +192,15 @@ pub enum RewriteAction {
         def: Box<crate::model::SemanticViewDefinition>,
         mode: CreateMode,
     },
-    /// CREATE from a YAML file, read + enriched at execution by the
-    /// `__sv_compute_create_from_yaml` helper table function.
+    /// CREATE from a YAML file (native YAML, or an Ossie document), read +
+    /// enriched at execution by the `__sv_compute_create_from_yaml` (or
+    /// `__sv_compute_create_from_ossie`) helper table function.
     CreateFromYamlFile {
         file_path: String,
         name: ViewRef,
         comment: String,
         mode: CreateMode,
+        format: DocFormat,
     },
     /// DROP — native DELETE against the catalog table.
     Drop { name: ViewRef, if_exists: bool },
@@ -1486,6 +1519,7 @@ $$"#;
                 name: vref("myview"),
                 comment: String::new(),
                 mode: CreateMode::Create,
+                format: DocFormat::Yaml,
             }
         );
     }
@@ -1506,6 +1540,7 @@ $$"#;
                 name: vref("v"),
                 comment: "a comment".to_string(),
                 mode: CreateMode::OrReplace,
+                format: DocFormat::Yaml,
             }
         );
     }
@@ -1522,6 +1557,7 @@ $$"#;
                 name: vref("v"),
                 comment: String::new(),
                 mode: CreateMode::IfNotExists,
+                format: DocFormat::Yaml,
             }
         );
     }
@@ -1586,6 +1622,81 @@ $$"#;
         // Regression: FROM YAML $$...$$ still works after FILE branch is added
         let query = "CREATE SEMANTIC VIEW v FROM YAML $$\nbase_table: t\ntables:\n  - alias: t\n    table: t\n    pk_columns: [id]\ndimensions:\n  - name: d\n    expr: t.d\n    source_table: t\nmetrics: []\n$$";
         assert!(matches!(plan(query), RewriteAction::Create { .. }));
+    }
+
+    // --- FROM OSSIE YAML ------------------------------------------------
+
+    #[test]
+    fn ossie_file_form_plans_the_ossie_helper() {
+        for (query, mode, comment) in [
+            (
+                "CREATE SEMANTIC VIEW v FROM OSSIE YAML FILE '/d.yaml'",
+                CreateMode::Create,
+                "",
+            ),
+            (
+                "create or replace semantic view v comment = 'c' from ossie yaml file '/d.yaml'",
+                CreateMode::OrReplace,
+                "c",
+            ),
+            (
+                "CREATE SEMANTIC VIEW IF NOT EXISTS v FROM  OSSIE\n YAML\tFILE '/d.yaml'",
+                CreateMode::IfNotExists,
+                "",
+            ),
+        ] {
+            assert_eq!(
+                plan(query),
+                RewriteAction::CreateFromYamlFile {
+                    file_path: "/d.yaml".to_string(),
+                    name: vref("v"),
+                    comment: comment.to_string(),
+                    mode,
+                    format: DocFormat::Ossie,
+                },
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn ossie_inline_form_reads_the_document() {
+        let query = "CREATE SEMANTIC VIEW v FROM OSSIE YAML $$\nversion: '0.1.1'\n\
+                     semantic_model:\n  - name: m\n    datasets:\n      - name: t\n        \
+                     source: db.t\n        primary_key: [id]\n        fields:\n          \
+                     - {name: d, expression: {dialects: [{dialect: ANSI_SQL, expression: t.d}]}, \
+                     dimension: {}}\n$$";
+        let RewriteAction::Create { def, .. } = plan(query) else {
+            panic!("expected Create");
+        };
+        assert_eq!(def.tables[0].alias, "t");
+        assert_eq!(def.dimensions[0].name, "d");
+        assert_eq!(def.dimensions[0].source_table.as_deref(), Some("t"));
+        // The native YAML reader would refuse this document; the Ossie one
+        // is what read it.
+        let as_native = query.replace("FROM OSSIE YAML", "FROM YAML");
+        assert!(plan_create(&as_native).is_err());
+    }
+
+    #[test]
+    fn ossie_errors_name_the_ossie_clause() {
+        let err = plan_create("CREATE SEMANTIC VIEW v FROM OSSIE YAML FILE ''").unwrap_err();
+        assert!(
+            err.message
+                .contains("Use: FROM OSSIE YAML FILE '/path/to/file.yaml'"),
+            "{}",
+            err.message
+        );
+        let err =
+            plan_create("CREATE SEMANTIC VIEW v FROM OSSIE YAML $$version: '0.2'$$").unwrap_err();
+        assert!(
+            err.message.contains("unsupported Ossie version '0.2'"),
+            "{}",
+            err.message
+        );
+        // `OSSIE` without `YAML` is no form at all.
+        let err = plan_create("CREATE SEMANTIC VIEW v FROM OSSIE FILE '/d.yaml'").unwrap_err();
+        assert!(err.message.contains("FROM OSSIE YAML"), "{}", err.message);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 .. meta::
-   :description: Full syntax and parameter reference for CREATE SEMANTIC VIEW, covering TABLES, RELATIONSHIPS, VARIABLES, FACTS, DIMENSIONS, METRICS, and MATERIALIZATIONS clauses, plus FROM YAML and FROM YAML FILE variants
+   :description: Full syntax and parameter reference for CREATE SEMANTIC VIEW, covering TABLES, RELATIONSHIPS, VARIABLES, FACTS, DIMENSIONS, METRICS, and MATERIALIZATIONS clauses, plus FROM YAML, FROM YAML FILE, FROM OSSIE YAML and FROM OSSIE YAML FILE variants
 
 .. _ref-create-semantic-view:
 
@@ -286,6 +286,20 @@ Syntax
 Each form can be written ``CREATE OR ALTER SEMANTIC VIEW <name> ...`` instead, with no ``IF NOT EXISTS``: see :ref:`ref-create-or-alter`.
 
 The ``FROM YAML`` variant accepts a YAML definition in a dollar-quoted string (``$$...$$`` or ``$tag$...$tag$``). The ``FROM YAML FILE`` variant reads the YAML definition from a file at the given path.
+
+**Ossie body (FROM OSSIE YAML):**
+
+.. versionadded:: 0.22.0
+
+.. code-block:: sqlgrammar
+
+   CREATE [ OR REPLACE ] SEMANTIC VIEW [ IF NOT EXISTS ] <name>
+       FROM OSSIE YAML $$ <ossie_document> $$
+
+   CREATE [ OR REPLACE ] SEMANTIC VIEW [ IF NOT EXISTS ] <name>
+       FROM OSSIE YAML FILE '<file_path>'
+
+The same two forms, reading an `Apache Ossie <https://github.com/apache/ossie>`_ document instead of the native YAML format. See :ref:`ref-create-from-ossie-yaml`.
 
 .. _ref-create-verify-yaml:
 
@@ -1198,6 +1212,78 @@ The file path must be single-quoted. DuckDB reads the file contents and parses a
 See :ref:`howto-yaml-definitions` for a detailed workflow guide.
 
 **YAML size limit:** YAML definitions are capped at 1 MiB. Definitions exceeding this limit are rejected with an error.
+
+
+.. _ref-create-from-ossie-yaml:
+
+FROM OSSIE YAML
+---------------
+
+.. versionadded:: 0.22.0
+
+Creates a semantic view from an `Apache Ossie <https://github.com/apache/ossie>`_ document (formerly Open Semantic Interchange, OSI), the vendor-neutral semantic model format that :ref:`READ_OSSIE_YAML_FROM_SEMANTIC_VIEW <ref-read-ossie-yaml>` writes and Snowflake and dbt Core read and write. Snowflake's counterpart is ``SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML``.
+
+.. code-block:: duckdb-sql
+
+   CREATE SEMANTIC VIEW sales FROM OSSIE YAML FILE 'sales.ossie.yaml';
+
+   CREATE SEMANTIC VIEW sales FROM OSSIE YAML $$
+   version: 0.1.1
+   semantic_model:
+     - name: sales
+       datasets:
+         - name: orders
+           source: orders
+           primary_key: [id]
+           fields:
+             - name: region
+               expression: {dialects: [{dialect: ANSI_SQL, expression: region}]}
+               dimension: {}
+       metrics:
+         - name: revenue
+           expression: {dialects: [{dialect: ANSI_SQL, expression: SUM(orders.amount)}]}
+   $$;
+
+The document may be YAML or JSON (which is YAML), up to 1 MiB, in Ossie 0.1.1 or the unreleased 0.3.0 draft (``version: 0.3.0.dev0``, experimental, as for the export). A 0.1.1 document with several semantic models must have one named like the view, ignoring ASCII case. ``OR REPLACE``, ``IF NOT EXISTS``, ``OR ALTER`` and a view ``COMMENT = '...'`` before ``FROM`` work as for the other forms, and the view is checked as any ``CREATE`` checks it, each member bound against its table included.
+
+How the document becomes a view:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Ossie
+     - Semantic view
+   * - Dataset
+     - A table, aliased by the dataset's name. A ``source`` that reads as a query (``SELECT``, ``WITH``, ``FROM``, ``VALUES`` or a parenthesis first) is a :ref:`table defined by a query <ref-create-inline-query>`. ``primary_key`` and ``unique_keys`` are its keys; in 0.3.0 they name fields, each read as the one column its expression names.
+   * - Field
+     - A dimension when it has ``dimension``, a fact otherwise, on its dataset's table. ``label: filter`` makes it a named filter. ``is_time`` and other labels are not kept.
+   * - Metric
+     - A 0.3.0 dataset metric is on its dataset's table. A model metric is on the table this extension's export names for it, and otherwise on the one dataset whose columns it aggregates (``SUM(orders.amount)``), as dbt Core writes table metrics. Any other model metric (one with no aggregate, one over two datasets, a window or LOD one) is a derived metric on no table.
+   * - Relationship
+     - ``from (from_columns) REFERENCES to (to_columns)``. A 0.3.0 ``OneToMany`` relationship is read the other way round, ``OneToOne`` is kept.
+   * - Expression
+     - The first of the ``DUCKDB`` dialect (0.3.0), ``ANSI_SQL``, 0.3.0's portable ``sql``, ``SNOWFLAKE``, ``DATABRICKS``, used as written.
+   * - ``description``, ``ai_context``
+     - ``COMMENT``; synonyms from ``ai_context.synonyms``; the model's ``ai_context`` text, or its ``instructions``, as the SQL-generation instructions.
+   * - This extension's entry (``COMMON`` / ``duckdb_semantic_views`` in 0.1.1, ``DUCKDB`` / ``semantic_views`` in 0.3.0)
+     - Everything else the export wrote, under the :ref:`native YAML format's <ref-yaml-format>` keys.
+   * - ``SNOWFLAKE`` entries
+     - What Snowflake's export keeps there: a dataset's table metrics, synonyms, tags, sample values, ``private_access`` (``PRIVATE``), ``DISTINCT RANGE`` constraints and the model's SQL-generation instructions. Other vendors' entries are not read.
+
+Names that are not plain identifiers, such as ``Ship To``, are quoted (``"Ship To"``).
+
+This extension's export reads back as the view it came from, in both versions. The members of one kind come back grouped by table, since Ossie lists fields and metrics under their dataset.
+
+``CREATE`` refuses a document a view cannot hold, with the reason. The common ones:
+
+- One name for two members. Ossie scopes a field's name to its dataset, and dbt Core names fields that way (``ordered_at`` on two datasets), while a view's dimensions, facts and metrics share one namespace.
+- A relationship with no columns, as Snowflake writes a range relationship.
+- An expression in no dialect DuckDB reads, such as ``MDX`` only.
+- A model metric that aggregates more than one dataset's columns, or columns it doesn't qualify with a dataset (a derived metric cannot aggregate).
+- An unsupported ``version``.
+
+Inside the file form's errors, the reason follows ``FROM OSSIE YAML FILE failed:``. See :ref:`howto-ossie-import`.
 
 
 .. _ref-create-examples:

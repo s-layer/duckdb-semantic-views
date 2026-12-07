@@ -31,14 +31,14 @@ WHERE function_name IN (
     'show_semantic_metrics_all', 'show_semantic_facts_all',
     'show_semantic_materializations_all',
     'show_semantic_dimensions_for_metric', '__sv_compute_create_from_yaml',
-    '__sv_check_create', '__sv_or_alter', 'verify_semantic_view_yaml');
+    '__sv_compute_create_from_ossie', '__sv_check_create', '__sv_or_alter', 'verify_semantic_view_yaml');
 
-# All 22 functions are registered (get_ddl and
-# read_ossie_yaml_from_semantic_view have two overloads each, hence 24 rows).
+# All 23 functions are registered (get_ddl and
+# read_ossie_yaml_from_semantic_view have two overloads each, hence 25 rows).
 query I
 SELECT count(*) FROM sv_fns;
 ----
-24
+25
 
 # --- Case 1: every overload has a description ----------------------------
 
@@ -59,7 +59,8 @@ ORDER BY ALL;
 query T
 SELECT function_name FROM sv_fns
 WHERE len(examples) = 0
-  AND function_name NOT IN ('__sv_compute_create_from_yaml', '__sv_check_create', '__sv_or_alter')
+  AND function_name NOT IN ('__sv_compute_create_from_yaml', '__sv_compute_create_from_ossie',
+                            '__sv_check_create', '__sv_or_alter')
 ORDER BY ALL;
 ----
 

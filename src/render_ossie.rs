@@ -194,6 +194,30 @@ fn bare(raw: &str) -> String {
     }
 }
 
+/// How the import spells an Ossie name in the definition it builds: bare
+/// when it is a plain identifier, double-quoted otherwise (`Ship To` is
+/// `"Ship To"`). Where a stored identifier is spelled otherwise (`"Amount"`
+/// for `Amount`), the export keeps the stored spelling in the extension for
+/// the identifiers a generated relationship name is computed from, so that
+/// name reads back the same.
+#[must_use]
+pub fn ossie_spelling(name: &str) -> String {
+    let mut chars = name.chars();
+    let plain = chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
+        && !crate::ident::is_refused_as_name(name);
+    if plain {
+        name.to_string()
+    } else {
+        crate::expand::quote_ident(name)
+    }
+}
+
+/// Whether `stored` reads back from its Ossie name as written.
+fn spelled_as_imported(stored: &str) -> bool {
+    ossie_spelling(&bare(stored)) == stored
+}
+
 /// The serde form of `value` without the keys core Ossie carries (`drop`) and
 /// without null values (an absent optional). This is the native YAML export's
 /// own shape, so the extension uses the same keys and values as that format.
@@ -606,6 +630,31 @@ fn relationship(
     } else {
         j.ref_columns.clone()
     };
+    let mut ext = leftover(
+        j,
+        &[
+            "table",
+            "from_alias",
+            "fk_columns",
+            "ref_columns",
+            "name",
+            "cardinality",
+        ],
+    )?;
+    // A relationship stored without a name (a view from before generated
+    // names were stored) has the generated one, as SHOW lists it; say so,
+    // as for a stored generated name, so it reads back as one.
+    if j.name.is_none() {
+        ext.insert("generated_name".into(), Value::Bool(true));
+    }
+    // The generated name is computed from the stored spelling of the
+    // foreign-key columns, which Ossie's bare names lose.
+    if !j.fk_columns.iter().all(|c| spelled_as_imported(c)) {
+        ext.insert(
+            "fk_columns".into(),
+            Value::Array(j.fk_columns.iter().cloned().map(Value::String).collect()),
+        );
+    }
     if j.fk_columns.is_empty() || to_columns.is_empty() {
         return Err(format!(
             "relationship '{rel_name}' in semantic view '{}' has no join columns to export",
@@ -621,17 +670,7 @@ fn relationship(
         from_columns: j.fk_columns.iter().map(|c| bare(c)).collect(),
         to_columns: to_columns.iter().map(|c| bare(c)).collect(),
         cardinality: j.cardinality,
-        ext: leftover(
-            j,
-            &[
-                "table",
-                "from_alias",
-                "fk_columns",
-                "ref_columns",
-                "name",
-                "cardinality",
-            ],
-        )?,
+        ext,
     })
 }
 
@@ -648,6 +687,12 @@ fn dataset(t: &TableRef) -> Result<Dataset, String> {
             "synonyms",
         ],
     )?;
+    // Members and relationships name the table by its alias, and a
+    // generated relationship name is computed from it: keep a spelling the
+    // import would not give it.
+    if !spelled_as_imported(&t.alias) {
+        ext.insert("alias".into(), Value::String(t.alias.clone()));
+    }
     // Ossie's `source` is a table or a query; say which, so the text of a
     // query is not read as a table name.
     let source = match &t.definition {
@@ -1493,6 +1538,66 @@ relationships:
         def.tables[1].pk_columns.clear();
         let err = render_ossie_export("v", &def, OssieVersion::V0_3_0).unwrap_err();
         assert!(err.contains("has no join columns"), "{err}");
+    }
+
+    /// The extension of a 0.1.1 node (its COMMON entry's data), parsed.
+    fn ext_011(node: &Value) -> Value {
+        node["custom_extensions"]
+            .as_array()
+            .and_then(|a| a.iter().find(|e| e["vendor_name"] == "COMMON"))
+            .and_then(|e| e["data"].as_str())
+            .map_or(Value::Null, |d| {
+                serde_json::from_str::<Value>(d).unwrap()[OSSIE_011_EXTENSION_KEY].clone()
+            })
+    }
+
+    /// A generated relationship name is computed from the stored spelling of
+    /// its tables and foreign-key columns; where the import would spell one
+    /// otherwise, the extension keeps it. Plain or needed spellings add
+    /// nothing.
+    #[test]
+    fn keeps_spellings_a_generated_name_depends_on() {
+        let mut def = orders_view();
+        let yaml = render_ossie_export("v", &def, OssieVersion::V0_1_1).unwrap();
+        let doc: Value = yaml_serde::from_str(&yaml).unwrap();
+        let m = &doc["semantic_model"][0];
+        assert_eq!(ext_011(&m["datasets"][0]), Value::Null);
+        assert_eq!(ext_011(&m["relationships"][0]), Value::Null);
+
+        def.tables[0].alias = "\"O\"".into();
+        def.joins[0].from_alias = "\"O\"".into();
+        def.joins[0].fk_columns = vec!["\"Customer_ID\"".into()];
+        def.tables[1].alias = "\"Ship To\"".into();
+        def.joins[0].table = "\"Ship To\"".into();
+        let yaml = render_ossie_export("v", &def, OssieVersion::V0_1_1).unwrap();
+        let doc: Value = yaml_serde::from_str(&yaml).unwrap();
+        let m = &doc["semantic_model"][0];
+        assert_eq!(m["datasets"][0]["name"], "O");
+        assert_eq!(
+            ext_011(&m["datasets"][0]),
+            serde_json::json!({"alias": "\"O\""})
+        );
+        // `"Ship To"` needs its quotes: the import gives them back.
+        assert_eq!(ext_011(&m["datasets"][1]), Value::Null);
+        let rel = &m["relationships"][0];
+        assert_eq!(rel["from_columns"], serde_json::json!(["Customer_ID"]));
+        assert_eq!(
+            ext_011(rel),
+            serde_json::json!({"fk_columns": ["\"Customer_ID\""]})
+        );
+    }
+
+    /// A relationship stored with no name (from before generated names were
+    /// stored) exports its generated name, marked as one.
+    #[test]
+    fn unnamed_relationship_is_marked_generated() {
+        let mut def = orders_view();
+        def.joins[0].name = None;
+        let yaml = render_ossie_export("v", &def, OssieVersion::V0_1_1).unwrap();
+        let doc: Value = yaml_serde::from_str(&yaml).unwrap();
+        let rel = &doc["semantic_model"][0]["relationships"][0];
+        assert_eq!(rel["name"], def.joins[0].generated_name_at(0).as_str());
+        assert_eq!(ext_011(rel), serde_json::json!({"generated_name": true}));
     }
 
     /// REFERENCES without columns joins on the target's primary key.

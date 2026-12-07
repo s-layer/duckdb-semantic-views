@@ -16,7 +16,7 @@
 //! re-exported under `#[cfg(test)]` so the parent module's test suite can
 //! exercise them directly.
 
-use super::{CreateMode, DdlKind, RewriteAction};
+use super::{CreateMode, DdlKind, DocFormat, RewriteAction};
 use crate::body_parser::parse_keyword_body;
 use crate::errors::ParseError;
 use crate::ident::{find_identifier_end, parse_view_ref, ViewRef};
@@ -164,6 +164,20 @@ pub(crate) fn validate_create_body(
     // blanked to a RUN of spaces before this runs) all fell through to the
     // generic "Expected 'AS', 'TABLES' or 'FROM YAML'" error. Same fixed class as
     // PA-10 / TECH-DEBT #4; this site was missed.
+    // `FROM OSSIE YAML $$...$$` / `FROM OSSIE YAML FILE '/path'`: an Apache
+    // Ossie document instead of the native YAML.
+    if let Some(kw_len) =
+        super::match_keyword_prefix(after_name_trimmed.as_bytes(), &[b"from", b"ossie", b"yaml"])
+    {
+        let doc_text = after_name_trimmed[kw_len..].trim_start();
+        if let Some(file_len) = super::match_keyword_prefix(doc_text.as_bytes(), &[b"file"]) {
+            let file_text = doc_text[file_len..].trim_start();
+            return rewrite_ddl_file_body(kind, name, file_text, view_comment, DocFormat::Ossie)
+                .map(Some);
+        }
+        return rewrite_ddl_doc_body(kind, name, doc_text, view_comment, DocFormat::Ossie)
+            .map(Some);
+    }
     if let Some(kw_len) =
         super::match_keyword_prefix(after_name_trimmed.as_bytes(), &[b"from", b"yaml"])
     {
@@ -186,7 +200,8 @@ pub(crate) fn validate_create_body(
         message: "Expected 'AS', 'TABLES' or 'FROM YAML' after view name. Use: CREATE SEMANTIC \
                   VIEW name [AS] TABLES (...) DIMENSIONS (...) METRICS (...) or: CREATE SEMANTIC VIEW name \
                   FROM YAML $$ ... $$ or: CREATE SEMANTIC VIEW name FROM YAML FILE \
-                  '/path/to/file.yaml'"
+                  '/path/to/file.yaml' or, for an Apache Ossie document: CREATE SEMANTIC VIEW \
+                  name FROM OSSIE YAML $$ ... $$ (or FROM OSSIE YAML FILE '/path')"
             .to_string(),
         position: Some(trim_offset + pos_in_trimmed),
     })
@@ -293,6 +308,17 @@ pub(crate) fn rewrite_ddl_yaml_file_body(
     file_text: &str,
     view_comment: Option<String>,
 ) -> Result<RewriteAction, ParseError> {
+    rewrite_ddl_file_body(kind, name, file_text, view_comment, DocFormat::Yaml)
+}
+
+/// [`rewrite_ddl_yaml_file_body`] for a document in `format`.
+fn rewrite_ddl_file_body(
+    kind: DdlKind,
+    name: &ViewRef,
+    file_text: &str,
+    view_comment: Option<String>,
+    format: DocFormat,
+) -> Result<RewriteAction, ParseError> {
     let (file_path, consumed) = extract_single_quoted(file_text)?;
 
     let trailing = file_text[consumed..].trim();
@@ -305,9 +331,10 @@ pub(crate) fn rewrite_ddl_yaml_file_body(
 
     if file_path.is_empty() {
         return Err(ParseError {
-            message: "File path cannot be empty. \
-                      Use: FROM YAML FILE '/path/to/file.yaml'"
-                .to_string(),
+            message: format!(
+                "File path cannot be empty. Use: {} FILE '/path/to/file.yaml'",
+                format.clause()
+            ),
             position: None,
         });
     }
@@ -317,6 +344,7 @@ pub(crate) fn rewrite_ddl_yaml_file_body(
         name: name.clone(),
         comment: view_comment.unwrap_or_default(),
         mode: CreateMode::from_kind(kind),
+        format,
     })
 }
 
@@ -381,6 +409,17 @@ pub(crate) fn rewrite_ddl_yaml_body(
     yaml_text: &str,
     view_comment: Option<String>,
 ) -> Result<RewriteAction, ParseError> {
+    rewrite_ddl_doc_body(kind, name, yaml_text, view_comment, DocFormat::Yaml)
+}
+
+/// [`rewrite_ddl_yaml_body`] for a document in `format`.
+fn rewrite_ddl_doc_body(
+    kind: DdlKind,
+    name: &ViewRef,
+    yaml_text: &str,
+    view_comment: Option<String>,
+    format: DocFormat,
+) -> Result<RewriteAction, ParseError> {
     let (yaml_content, consumed) = extract_dollar_quoted(yaml_text)?;
 
     let trailing = yaml_text[consumed..].trim();
@@ -391,12 +430,12 @@ pub(crate) fn rewrite_ddl_yaml_body(
         });
     }
 
-    let mut def =
-        crate::model::SemanticViewDefinition::from_yaml_with_size_cap(&name.name, &yaml_content)
-            .map_err(|e| ParseError {
-                message: e,
-                position: None,
-            })?;
+    let mut def = format
+        .read(&name.name, &yaml_content)
+        .map_err(|e| ParseError {
+            message: e,
+            position: None,
+        })?;
 
     if let Some(c) = view_comment {
         def.comment = Some(c);

@@ -1,0 +1,58 @@
+# Snowflake's SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW of view OX_BASIC
+# (_notes/ossie/snowflake-ossie-fixture.sql, E1), run 7 December 2026. The
+# recorded result abridged each field's expression and its repeated
+# `access_modifier` entry; they are filled in here as the record describes them
+# (every expression in the SNOWFLAKE dialect only, the column the field reads).
+version: 0.1.1
+semantic_model:
+  - name: OX_BASIC
+    description: Ossie export probe
+    datasets:
+      - name: C
+        source: S_LAYER.SV_OSSIE_FIXTURE.OX_CUSTOMERS
+        primary_key: [ID]
+        fields:
+          - name: CUSTOMER_NAME
+            expression: {dialects: [{dialect: SNOWFLAKE, expression: name}]}
+            dimension: {}
+            custom_extensions: [{vendor_name: SNOWFLAKE, data: '{"access_modifier":"public_access"}'}]
+      - name: O
+        source: S_LAYER.SV_OSSIE_FIXTURE.OX_ORDERS
+        primary_key: [ORDER_ID]
+        description: Orders
+        fields:
+          - name: IS_PAID
+            expression: {dialects: [{dialect: SNOWFLAKE, expression: paid}]}
+            dimension: {}
+            label: filter
+            custom_extensions: [{vendor_name: SNOWFLAKE, data: '{"access_modifier":"public_access"}'}]
+          - name: ORDER_DATE
+            expression: {dialects: [{dialect: SNOWFLAKE, expression: order_date}]}
+            dimension: {}
+            description: Order date
+            custom_extensions: [{vendor_name: SNOWFLAKE, data: '{"access_modifier":"public_access"}'}]
+          - name: REGION
+            expression: {dialects: [{dialect: SNOWFLAKE, expression: region}]}
+            dimension: {}
+            custom_extensions:
+              - vendor_name: SNOWFLAKE
+                data: '{"synonyms":["territory"],"access_modifier":"public_access","tags":[{"name":{"database":"S_LAYER","schema":"SV_OSSIE_FIXTURE","tag":"S_LAYER_KIND"},"value":"category"}],"sample_values":["North","South"]}'
+          - name: AMOUNT_FACT
+            expression: {dialects: [{dialect: SNOWFLAKE, expression: amount}]}
+            description: Order amount
+            custom_extensions: [{vendor_name: SNOWFLAKE, data: '{"synonyms":["order value"],"access_modifier":"public_access"}'}]
+          - name: SECRET_FACT
+            expression: {dialects: [{dialect: SNOWFLAKE, expression: amount * 2}]}
+            custom_extensions: [{vendor_name: SNOWFLAKE, data: '{"access_modifier":"private_access"}'}]
+        custom_extensions:
+          - vendor_name: SNOWFLAKE
+            data: '{"synonyms":["sales orders"],"metrics":[{"name":"ORDER_COUNT","expr":"COUNT(o.order_id)"},{"synonyms":["sales"],"name":"REVENUE","description":"Total order value","expr":"SUM(o.amount_fact)"}]}'
+    relationships:
+      - {name: ORDERS_TO_CUSTOMERS, from: O, to: C, from_columns: [CUSTOMER_ID], to_columns: [ID]}
+    metrics:
+      - name: AVG_ORDER
+        expression: {dialects: [{dialect: SNOWFLAKE, expression: o.revenue / o.order_count}]}
+        description: ""
+    custom_extensions:
+      - vendor_name: SNOWFLAKE
+        data: '{"module_custom_instructions":{"sql_generation":"Answer in USD"}}'

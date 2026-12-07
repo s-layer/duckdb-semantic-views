@@ -11,7 +11,7 @@ How to Export a View in Ossie Format
 
 This guide shows how to hand a semantic view to another tool as an `Apache Ossie <https://github.com/apache/ossie>`_ document. Ossie (formerly Open Semantic Interchange, OSI) is a vendor-neutral format for semantic models that Snowflake, dbt and a growing set of BI and AI tools read and write.
 
-Use Ossie to move a model between tools. To keep or copy a view within DuckDB, use the :ref:`native YAML export <howto-yaml-definitions>`, which re-imports exactly.
+Use Ossie to move a model between tools. To read a document back into DuckDB, from this export or another tool's, see :ref:`howto-ossie-import`.
 
 **Prerequisites:**
 
@@ -68,5 +68,6 @@ See also
 ========
 
 - :ref:`ref-read-ossie-yaml` -- the function's reference, with the full mapping
+- :ref:`howto-ossie-import` -- create a view from an Ossie document
 - :ref:`howto-yaml-definitions` -- the native YAML export and import
 - :ref:`explanation-snowflake` -- how these functions line up with Snowflake's

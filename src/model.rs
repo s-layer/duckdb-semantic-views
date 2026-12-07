@@ -1261,6 +1261,16 @@ impl SemanticViewDefinition {
     pub fn from_yaml(name: &str, yaml: &str) -> Result<Self, String> {
         let mut def: Self = yaml_serde::from_str(yaml)
             .map_err(|e| format!("invalid YAML definition for semantic view '{name}': {e}"))?;
+        def.normalize_loaded();
+        Ok(def)
+    }
+
+    /// What reading a definition from a document (native YAML, or an Ossie
+    /// import) does after deserializing it, so it reads as the DDL form
+    /// would: queries and variable texts trimmed, and unnamed relationships
+    /// given their generated names.
+    pub fn normalize_loaded(&mut self) {
+        let def = self;
         // An inline query is usually a `|` block scalar, which ends in a line
         // break. The DDL parser trims the query it reads between the
         // parentheses, so the YAML form stores it trimmed as well.
@@ -1291,7 +1301,6 @@ impl SemanticViewDefinition {
                 trim_in_place(text);
             }
         }
-        Ok(def)
     }
 
     /// Parse YAML with a size cap check.

@@ -118,8 +118,8 @@ Concept Mapping
      - ``SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW``, Ossie 0.1.1 only
      - :ref:`READ_OSSIE_YAML_FROM_SEMANTIC_VIEW <ref-read-ossie-yaml>`: 0.1.1 by default, the 0.3.0 draft on request. Snowflake writes its own features in a ``SNOWFLAKE`` extension and drops ASOF columns, range relationships, ``NON ADDITIVE BY`` and ``USING``; this export writes table metrics and synonyms as plain Ossie and keeps everything else in a ``COMMON`` extension entry
    * - Import Ossie
-     - ``SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML``
-     - Not supported yet
+     - ``SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML``, Ossie 0.1.1 only
+     - :ref:`CREATE SEMANTIC VIEW ... FROM OSSIE YAML <ref-create-from-ossie-yaml>`: 0.1.1 and the 0.3.0 draft. Reads this extension's export back as the view it came from, and the ``SNOWFLAKE`` extension entries of Snowflake's export (table metrics, synonyms, tags), which Snowflake's own import ignores
    * - Alter a view
      - ``ALTER SEMANTIC VIEW``
      - :ref:`ALTER SEMANTIC VIEW <ref-alter-semantic-view>` (RENAME TO, SET and UNSET of COMMENT and MAX_STALENESS, SET TAG, UNSET TAG)

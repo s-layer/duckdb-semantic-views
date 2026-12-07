@@ -18,6 +18,7 @@ pub mod parse;
 // `query/mod.rs`, while `query::wire` — the pure wire-format/SQL-shape
 // helpers — compiles under default features so it is covered by `cargo test`
 // / clippy / coverage (TC-8).
+pub mod import_ossie;
 pub mod or_alter;
 pub mod query;
 pub mod render_ddl;

@@ -311,6 +311,11 @@ test-get-ddl-qualified: build
 test-ossie-export: build
     uv run test/integration/test_ossie_export.py
 
+# CREATE SEMANTIC VIEW ... FROM OSSIE YAML FILE on the export of each view
+# test-ossie-export builds, in both versions: same definition, same export.
+test-ossie-import: build
+    uv run test/integration/test_ossie_import.py
+
 # Query cancellation: con.interrupt() must stop a running semantic_view()
 # query, not be noticed only once the inner query has finished. The inner
 # query runs on a per-call Connection whose ClientContext holds its own
@@ -369,7 +374,7 @@ test-snowflake-parity: build
 # exact set the `python-integration` CI job runs (IntegrationChecks.yml) —
 # keep the two in sync by editing THIS recipe, not the workflow.
 # (test-ducklake-ci is excluded: it has its own dedicated CI job.)
-test-integration: test-engine-pins test-legacy-schema-spelling test-vtab-crash test-caret test-adbc test-adbc-queries test-large-view test-multi-db test-readonly test-concurrent test-load-idempotent test-load-version-guard test-yaml-file-create test-attach-migration test-readonly-fresh-drop test-chunk-boundary test-differential test-show-scope-case test-show-scope-qualified test-get-ddl-qualified test-ossie-export test-interrupt test-examples test-sqllogictest-guards test-multi-statement-error test-standard-sql-python test-snowflake-parity
+test-integration: test-engine-pins test-legacy-schema-spelling test-vtab-crash test-caret test-adbc test-adbc-queries test-large-view test-multi-db test-readonly test-concurrent test-load-idempotent test-load-version-guard test-yaml-file-create test-attach-migration test-readonly-fresh-drop test-chunk-boundary test-differential test-show-scope-case test-show-scope-qualified test-get-ddl-qualified test-ossie-export test-ossie-import test-interrupt test-examples test-sqllogictest-guards test-multi-statement-error test-standard-sql-python test-snowflake-parity
 
 # Run all tests: Rust unit tests + SQL logic tests + DuckLake integration + all Python integration suites
 # Note: test-iceberg requires `just setup-ducklake` first. test-ducklake-ci uses synthetic data.

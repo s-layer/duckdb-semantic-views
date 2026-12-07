@@ -1,0 +1,289 @@
+# CREATE SEMANTIC VIEW ... FROM OSSIE YAML $$...$$ / FROM OSSIE YAML FILE '...':
+# the Ossie import.
+#
+# The reader itself is checked elsewhere: field by field on Snowflake's and
+# dbt's documents and the refusals by src/import_ossie.rs's tests, and on
+# generated views (export, import, export again, in both versions) by
+# tests/ossie_export_proptest.rs. This file pins the statement on the
+# load -> DDL -> query path: both forms, every CREATE mode, the COMMENT
+# override, the member check every CREATE runs, and the errors.
+
+require semantic_views
+
+statement ok
+CREATE TABLE oi_orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount DECIMAL(10,2), region VARCHAR, paid BOOLEAN);
+
+statement ok
+INSERT INTO oi_orders VALUES (1, 10, 5.00, 'East', true), (2, 10, 7.00, 'West', false), (3, 20, 1.00, 'East', true);
+
+statement ok
+CREATE TABLE oi_customers (id INTEGER PRIMARY KEY, name VARCHAR);
+
+statement ok
+INSERT INTO oi_customers VALUES (10, 'Ann'), (20, 'Bo');
+
+statement ok
+CREATE SEMANTIC VIEW oi_sales AS
+  TABLES (o AS oi_orders PRIMARY KEY (id) WITH SYNONYMS ('sales orders'), c AS oi_customers PRIMARY KEY (id))
+  RELATIONSHIPS (orders_to_customers AS o (customer_id) REFERENCES c)
+  FACTS (o.amount_fact AS o.amount)
+  DIMENSIONS (o.region AS o.region WITH SYNONYMS ('territory'), c.customer_name AS c.name)
+  METRICS (o.revenue AS SUM(o.amount_fact), o.order_count AS COUNT(o.id), o.latest NON ADDITIVE BY (region DESC NULLS FIRST) AS SUM(o.amount_fact), avg_order AS o.revenue / o.order_count)
+  COMMENT = 'Sales';
+
+# --- Each version's export reads back as the view it came from ----------------
+
+statement ok
+COPY (SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oi_sales'))
+TO '__TEST_DIR__/oi_sales_011.yaml' (FORMAT CSV, HEADER FALSE, QUOTE '');
+
+statement ok
+COPY (SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oi_sales', '0.3.0'))
+TO '__TEST_DIR__/oi_sales_030.yaml' (FORMAT CSV, HEADER FALSE, QUOTE '');
+
+statement ok
+CREATE SEMANTIC VIEW oi_from_011 FROM OSSIE YAML FILE '__TEST_DIR__/oi_sales_011.yaml';
+
+statement ok
+CREATE SEMANTIC VIEW oi_from_030 FROM OSSIE YAML FILE '__TEST_DIR__/oi_sales_030.yaml';
+
+query II
+SELECT READ_YAML_FROM_SEMANTIC_VIEW('oi_from_011') = READ_YAML_FROM_SEMANTIC_VIEW('oi_sales'),
+       READ_YAML_FROM_SEMANTIC_VIEW('oi_from_030') = READ_YAML_FROM_SEMANTIC_VIEW('oi_sales');
+----
+true	true
+
+query TRIR rowsort
+SELECT * FROM SEMANTIC_VIEW(oi_from_011 DIMENSIONS customer_name METRICS revenue, order_count, avg_order);
+----
+Ann	12.00	2	6.0
+Bo	1.00	1	1.0
+
+query TRIR rowsort
+SELECT * FROM SEMANTIC_VIEW(oi_from_030 DIMENSIONS customer_name METRICS revenue, order_count, avg_order);
+----
+Ann	12.00	2	6.0
+Bo	1.00	1	1.0
+
+# --- Inline, as another tool writes it ----------------------------------------
+# No extension entries: unqualified field expressions, an Ossie `filter` label,
+# metrics at model level (one aggregates one dataset's columns, so it is that
+# table's; the other reads metrics, so it is derived), only a SNOWFLAKE
+# expression for one field.
+
+statement ok
+CREATE SEMANTIC VIEW oi_inline FROM OSSIE YAML $$
+version: 0.1.1
+semantic_model:
+  - name: from_another_tool
+    description: Written by hand
+    ai_context: Answer in EUR
+    datasets:
+      - name: orders
+        source: oi_orders
+        primary_key: [id]
+        fields:
+          - name: region
+            expression: {dialects: [{dialect: ANSI_SQL, expression: region}]}
+            dimension: {is_time: false}
+          - name: is_paid
+            expression: {dialects: [{dialect: SNOWFLAKE, expression: paid}]}
+            dimension: {}
+            label: filter
+      - name: customers
+        source: oi_customers
+        primary_key: [id]
+        fields:
+          - name: customer_name
+            expression: {dialects: [{dialect: ANSI_SQL, expression: name}]}
+            dimension: {}
+            ai_context: {synonyms: [client]}
+    relationships:
+      - {name: orders_to_customers, from: orders, to: customers, from_columns: [customer_id], to_columns: [id]}
+    metrics:
+      - name: revenue
+        expression: {dialects: [{dialect: ANSI_SQL, expression: SUM(orders.amount)}]}
+      - name: half_revenue
+        expression: {dialects: [{dialect: ANSI_SQL, expression: orders.revenue / 2}]}
+$$;
+
+query TRR rowsort
+SELECT * FROM SEMANTIC_VIEW(oi_inline DIMENSIONS customer_name METRICS revenue, half_revenue);
+----
+Ann	12.00	6.0
+Bo	1.00	0.5
+
+query TR rowsort
+SELECT * FROM SEMANTIC_VIEW(oi_inline DIMENSIONS region METRICS revenue WHERE is_paid);
+----
+East	6.00
+
+# revenue landed on orders, half_revenue on no table; the rest as written.
+query I
+SELECT READ_YAML_FROM_SEMANTIC_VIEW('oi_inline') LIKE '%- name: revenue
+  expr: SUM(orders.amount)
+  source_table: orders
+%- name: half_revenue
+  expr: orders.revenue / 2
+  source_table: null
+%';
+----
+true
+
+query III
+SELECT READ_YAML_FROM_SEMANTIC_VIEW('oi_inline') LIKE '%comment: Written by hand%',
+       READ_YAML_FROM_SEMANTIC_VIEW('oi_inline') LIKE '%sql_generation: Answer in EUR%',
+       READ_YAML_FROM_SEMANTIC_VIEW('oi_inline') LIKE '%synonyms:
+  - client%';
+----
+true	true	true
+
+# --- CREATE's modes and the COMMENT override ------------------------------------
+
+statement error
+CREATE SEMANTIC VIEW oi_from_011 FROM OSSIE YAML FILE '__TEST_DIR__/oi_sales_011.yaml';
+----
+already exists
+
+statement ok
+CREATE SEMANTIC VIEW IF NOT EXISTS oi_from_011 COMMENT = 'Ignored' FROM OSSIE YAML FILE '__TEST_DIR__/oi_sales_030.yaml';
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oi_from_011') LIKE '%description: Sales%';
+----
+true
+
+statement ok
+CREATE OR REPLACE SEMANTIC VIEW oi_from_011 COMMENT = 'Mine' FROM OSSIE YAML FILE '__TEST_DIR__/oi_sales_011.yaml';
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oi_from_011') LIKE '%description: Mine%';
+----
+true
+
+statement ok
+CREATE OR ALTER SEMANTIC VIEW oi_from_030 COMMENT = 'Altered' FROM OSSIE YAML FILE '__TEST_DIR__/oi_sales_011.yaml';
+
+query II
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oi_from_030') LIKE '%description: Altered%',
+       replace(READ_YAML_FROM_SEMANTIC_VIEW('oi_from_030'), 'comment: Altered', 'comment: Sales')
+         = READ_YAML_FROM_SEMANTIC_VIEW('oi_sales');
+----
+true	true
+
+statement ok
+CREATE OR REPLACE SEMANTIC VIEW oi_inline COMMENT = 'Inline' FROM OSSIE YAML $$
+version: 0.3.0.dev0
+name: m
+datasets:
+  - name: orders
+    source: oi_orders
+    primary_key: [id]
+    fields:
+      - name: id
+        expression: {sql: id}
+      - name: region
+        expression: {sql: region, nonportable_dialects: [{dialect: DUCKDB, expression: lower(region)}]}
+        dimension: {}
+    metrics:
+      - name: n
+        expression: {sql: COUNT(orders.id)}
+$$;
+
+query TI rowsort
+SELECT * FROM SEMANTIC_VIEW(oi_inline DIMENSIONS region METRICS n);
+----
+east	2
+west	1
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oi_inline') LIKE '%description: Inline%';
+----
+true
+
+# --- Errors ---------------------------------------------------------------------
+
+statement error
+CREATE SEMANTIC VIEW oi_bad FROM OSSIE YAML FILE '__TEST_DIR__/missing.yaml';
+----
+FROM OSSIE YAML FILE failed:
+
+statement error
+CREATE SEMANTIC VIEW oi_bad FROM OSSIE YAML FILE '';
+----
+File path cannot be empty. Use: FROM OSSIE YAML FILE
+
+statement ok
+COPY (SELECT 'version: 0.2.0' AS content)
+TO '__TEST_DIR__/oi_v020.yaml' (FORMAT CSV, HEADER FALSE, QUOTE '');
+
+statement error
+CREATE SEMANTIC VIEW oi_bad FROM OSSIE YAML FILE '__TEST_DIR__/oi_v020.yaml';
+----
+FROM OSSIE YAML FILE failed: invalid Ossie document for semantic view 'oi_bad': unsupported Ossie version '0.2.0'
+
+statement error
+CREATE SEMANTIC VIEW oi_bad FROM OSSIE YAML $$
+version: 0.1.1
+semantic_model:
+  - name: m
+    datasets:
+      - name: orders
+        source: oi_orders
+        primary_key: [id]
+        fields:
+          - {name: region, expression: {dialects: [{dialect: MDX, expression: '[Region]'}]}, dimension: {}}
+$$;
+----
+field 'region' of dataset 'orders' has no expression in a dialect DuckDB reads
+
+# Ossie scopes a field's name to its dataset; a view's member names are one
+# namespace (dbt Core writes such documents).
+statement error
+CREATE SEMANTIC VIEW oi_bad FROM OSSIE YAML $$
+version: 0.1.1
+semantic_model:
+  - name: m
+    datasets:
+      - name: orders
+        source: oi_orders
+        primary_key: [id]
+        fields:
+          - {name: region, expression: {dialects: [{dialect: ANSI_SQL, expression: region}]}, dimension: {}}
+      - name: customers
+        source: oi_customers
+        primary_key: [id]
+        fields:
+          - {name: region, expression: {dialects: [{dialect: ANSI_SQL, expression: name}]}, dimension: {}}
+    relationships:
+      - {name: r, from: orders, to: customers, from_columns: [customer_id], to_columns: [id]}
+$$;
+----
+duplicate name 'region'
+
+# The member check every CREATE runs: a column the table does not have.
+statement error
+CREATE SEMANTIC VIEW oi_bad FROM OSSIE YAML $$
+version: 0.1.1
+semantic_model:
+  - name: m
+    datasets:
+      - name: orders
+        source: oi_orders
+        primary_key: [id]
+        fields:
+          - {name: colour, expression: {dialects: [{dialect: ANSI_SQL, expression: orders.colour}]}, dimension: {}}
+$$;
+----
+colour
+
+statement error
+SELECT * FROM __sv_compute_create_from_ossie(NULL, 'v', '', '', false);
+----
+__sv_compute_create_from_ossie: file path is required
+
+# Nothing above was created.
+query I
+SELECT count(*) FROM list_semantic_views() WHERE name = 'oi_bad';
+----
+0

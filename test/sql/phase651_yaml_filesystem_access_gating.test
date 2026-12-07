@@ -133,6 +133,31 @@ CREATE SEMANTIC VIEW v_blocked2 FROM YAML FILE '/tmp/nonexistent_phase651.yaml'
 ----
 FROM YAML FILE failed:
 
+# The Ossie file form reads through the same bind: gated the same way, and
+# blocked before the file is parsed (this file is native YAML, which the
+# Ossie reader would refuse with a different message).
+statement error
+CREATE SEMANTIC VIEW v_blocked3 FROM OSSIE YAML FILE '__TEST_DIR__/p651_ok.yaml'
+----
+FROM OSSIE YAML FILE failed: {"exception_type":"Permission"
+
+# Its inline form reads no file.
+statement ok
+CREATE SEMANTIC VIEW v_inline_ossie FROM OSSIE YAML $$
+version: 0.1.1
+semantic_model:
+  - name: m
+    datasets:
+      - name: t
+        source: t1
+        primary_key: [id]
+        fields:
+          - {name: region, expression: {dialects: [{dialect: ANSI_SQL, expression: t.region}]}, dimension: {}}
+$$
+
+statement ok
+DROP SEMANTIC VIEW v_inline_ossie
+
 # Cleanup the inline view (DROP itself does not touch the filesystem,
 # so it is unaffected by the closed gate).
 statement ok

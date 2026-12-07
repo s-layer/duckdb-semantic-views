@@ -98,6 +98,73 @@ pub unsafe extern "C" fn sv_compute_create_from_yaml_rust(
     error_buf: *mut u8,
     error_buf_len: usize,
 ) -> u8 {
+    compute_create_from_document(
+        crate::parse::DocFormat::Yaml,
+        content_ptr,
+        content_len,
+        name_ptr,
+        name_len,
+        comment_ptr,
+        comment_len,
+        out_ptr,
+        out_len,
+        error_buf,
+        error_buf_len,
+    )
+}
+
+/// [`sv_compute_create_from_yaml_rust`] for an Apache Ossie document, for
+/// `__sv_compute_create_from_ossie` (`CREATE ... FROM OSSIE YAML FILE`).
+/// Same parameters, return codes and safety contract.
+///
+/// # Safety
+///
+/// As for [`sv_compute_create_from_yaml_rust`].
+#[cfg(feature = "extension")]
+#[no_mangle]
+pub unsafe extern "C" fn sv_compute_create_from_ossie_rust(
+    content_ptr: *const u8,
+    content_len: usize,
+    name_ptr: *const u8,
+    name_len: usize,
+    comment_ptr: *const u8,
+    comment_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+    error_buf: *mut u8,
+    error_buf_len: usize,
+) -> u8 {
+    compute_create_from_document(
+        crate::parse::DocFormat::Ossie,
+        content_ptr,
+        content_len,
+        name_ptr,
+        name_len,
+        comment_ptr,
+        comment_len,
+        out_ptr,
+        out_len,
+        error_buf,
+        error_buf_len,
+    )
+}
+
+/// The body both entry points share, reading the document in `format`.
+#[cfg(feature = "extension")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn compute_create_from_document(
+    format: crate::parse::DocFormat,
+    content_ptr: *const u8,
+    content_len: usize,
+    name_ptr: *const u8,
+    name_len: usize,
+    comment_ptr: *const u8,
+    comment_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+    error_buf: *mut u8,
+    error_buf_len: usize,
+) -> u8 {
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
         // ---- Decode inputs ----
         if content_ptr.is_null() {
@@ -133,15 +200,14 @@ pub unsafe extern "C" fn sv_compute_create_from_yaml_rust(
             }
         };
 
-        // ---- Parse YAML (size-cap enforced inside from_yaml_with_size_cap) ----
-        let mut def =
-            match crate::model::SemanticViewDefinition::from_yaml_with_size_cap(name, content) {
-                Ok(def) => def,
-                Err(e) => {
-                    write_error_buf(error_buf, error_buf_len, &e);
-                    return 1_u8;
-                }
-            };
+        // ---- Parse the document (size cap enforced by the reader) ----
+        let mut def = match format.read(name, content) {
+            Ok(def) => def,
+            Err(e) => {
+                write_error_buf(error_buf, error_buf_len, &e);
+                return 1_u8;
+            }
+        };
 
         // The COMMENT='...' clause from the outer CREATE statement (if any)
         // overrides whatever comment the YAML carries. When no clause is
@@ -169,10 +235,14 @@ pub unsafe extern "C" fn sv_compute_create_from_yaml_rust(
     if let Ok(rc) = result {
         rc
     } else {
+        let entry = match format {
+            crate::parse::DocFormat::Yaml => "sv_compute_create_from_yaml_rust",
+            crate::parse::DocFormat::Ossie => "sv_compute_create_from_ossie_rust",
+        };
         write_error_buf(
             error_buf,
             error_buf_len,
-            "internal error: panic inside sv_compute_create_from_yaml_rust",
+            &format!("internal error: panic inside {entry}"),
         );
         3
     }
