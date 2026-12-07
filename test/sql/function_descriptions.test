@@ -22,7 +22,8 @@ SELECT function_name, function_type, description, parameters, parameter_types, e
 FROM duckdb_functions()
 WHERE function_name IN (
     'semantic_view', 'explain_semantic_view', 'get_ddl',
-    'read_yaml_from_semantic_view', 'list_semantic_views',
+    'read_yaml_from_semantic_view', 'read_ossie_yaml_from_semantic_view',
+    'list_semantic_views',
     'list_terse_semantic_views', 'describe_semantic_view',
     'show_columns_in_semantic_view', 'show_semantic_dimensions',
     'show_semantic_metrics', 'show_semantic_facts',
@@ -32,11 +33,12 @@ WHERE function_name IN (
     'show_semantic_dimensions_for_metric', '__sv_compute_create_from_yaml',
     '__sv_check_create', '__sv_or_alter', 'verify_semantic_view_yaml');
 
-# All 21 functions are registered (get_ddl has two overloads, hence 22 rows).
+# All 22 functions are registered (get_ddl and
+# read_ossie_yaml_from_semantic_view have two overloads each, hence 24 rows).
 query I
 SELECT count(*) FROM sv_fns;
 ----
-22
+24
 
 # --- Case 1: every overload has a description ----------------------------
 
@@ -70,6 +72,7 @@ query T
 SELECT function_name FROM sv_fns
 WHERE function_name NOT IN ('semantic_view', 'explain_semantic_view',
                             'get_ddl', 'read_yaml_from_semantic_view',
+                            'read_ossie_yaml_from_semantic_view',
                             'verify_semantic_view_yaml')
   AND NOT (coalesce(description, '') LIKE 'Backs %'
            OR coalesce(description, '') LIKE 'Internal helper behind %')
@@ -80,6 +83,7 @@ query T
 SELECT function_name FROM sv_fns
 WHERE function_name NOT IN ('semantic_view', 'explain_semantic_view',
                             'get_ddl', 'read_yaml_from_semantic_view',
+                            'read_ossie_yaml_from_semantic_view',
                             'verify_semantic_view_yaml')
   AND coalesce(description, '') NOT LIKE '%Use that statement%'
 ORDER BY ALL;
@@ -112,7 +116,7 @@ FROM sv_fns WHERE function_name = 'show_semantic_dimensions_for_metric';
 ----
 view_name:VARCHAR | metric_name:VARCHAR | search_path:VARCHAR[]
 
-# --- Case 5: both get_ddl overloads carry real names ---------------------
+# --- Case 5: every overload of get_ddl and read_ossie_yaml_from_semantic_view carries real names
 
 query T
 SELECT array_to_string(parameters, ' | ') FROM sv_fns WHERE function_name = 'get_ddl'
@@ -120,6 +124,14 @@ ORDER BY len(parameters);
 ----
 object_type | object_name
 object_type | object_name | use_fully_qualified_names
+
+query T
+SELECT array_to_string(parameters, ' | ') FROM sv_fns
+WHERE function_name = 'read_ossie_yaml_from_semantic_view'
+ORDER BY len(parameters);
+----
+view_name
+view_name | version
 
 # --- Case 6: the examples for the query functions actually run -----------
 # Each example below is copied verbatim from its registration; the fixture
@@ -171,6 +183,17 @@ SELECT READ_YAML_FROM_SEMANTIC_VIEW('sales');
 
 statement ok
 SELECT READ_YAML_FROM_SEMANTIC_VIEW('sales');
+
+query T
+SELECT DISTINCT array_to_string(examples, ' || ') FROM sv_fns WHERE function_name = 'read_ossie_yaml_from_semantic_view';
+----
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('sales'); || SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('sales', '0.3.0');
+
+statement ok
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('sales');
+
+statement ok
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('sales', '0.3.0');
 
 query T
 SELECT array_to_string(examples, ' || ') FROM sv_fns WHERE function_name = 'verify_semantic_view_yaml';

@@ -288,6 +288,13 @@ extern "C" {
         const uint8_t *sp_ptr, size_t sp_len,
         char **out_ptr, size_t *out_len,
         char *error_buf, size_t error_buf_len);
+    // `version_ptr` is null for the one-argument form (the default version).
+    uint8_t sv_read_ossie_yaml_from_semantic_view_exec_rust(
+        const uint8_t *name_ptr, size_t name_len,
+        const uint8_t *version_ptr, size_t version_len,
+        const uint8_t *sp_ptr, size_t sp_len,
+        char **out_ptr, size_t *out_len,
+        char *error_buf, size_t error_buf_len);
     // `__sv_or_alter(new_def, view_name, schema)` (src/or_alter.rs): the
     // definition a CREATE OR ALTER writes, merged with the view it alters.
     uint8_t sv_or_alter_exec_rust(
@@ -447,6 +454,15 @@ static const std::vector<SvFunctionDoc> &sv_function_docs() {
          "Returns a stored semantic view's definition as YAML, suitable for "
          "re-import with CREATE SEMANTIC VIEW ... FROM YAML.",
          {"SELECT READ_YAML_FROM_SEMANTIC_VIEW('sales');"},
+         {"semantic_views", "metadata"}},
+        {"read_ossie_yaml_from_semantic_view", {"view_name", "version"},
+         "Returns a stored semantic view as an Apache Ossie YAML document. "
+         "The default version is '0.1.1', the released one; pass '0.3.0' as "
+         "the optional second argument for the experimental 0.3.0 draft. "
+         "What Ossie has no place for is kept in a duckdb_semantic_views "
+         "extension entry.",
+         {"SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('sales');",
+          "SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('sales', '0.3.0');"},
          {"semantic_views", "metadata"}},
         // --- Listing -----------------------------------------------------
         {"list_semantic_views", {},
@@ -2736,6 +2752,62 @@ static void sv_read_yaml_from_semantic_view_exec(DataChunk &args,
     }
 }
 
+// read_ossie_yaml_from_semantic_view(name VARCHAR [, version VARCHAR]) -> VARCHAR
+//
+// Both arities land here; `args.ColumnCount()` distinguishes them. A NULL in
+// either argument yields a NULL row, as in get_ddl.
+static void sv_read_ossie_yaml_from_semantic_view_exec(DataChunk &args,
+                                                       ExpressionState &state,
+                                                       Vector &result) {
+    const bool has_version_arg = args.ColumnCount() >= 2;
+    auto &name_vec = args.data[0];
+    name_vec.Flatten(args.size());
+    auto name_data = FlatVector::GetData<string_t>(name_vec);
+    auto &name_validity = FlatVector::Validity(name_vec);
+    const string_t *version_data = nullptr;
+    if (has_version_arg) {
+        args.data[1].Flatten(args.size());
+        version_data = FlatVector::GetData<string_t>(args.data[1]);
+    }
+    auto &result_validity = sv_compat::validity_mut(result);
+
+    SvCallerScope caller(state.GetContext());
+    const std::vector<uint8_t> sp = sv_caller_search_path(state.GetContext());
+
+    for (idx_t i = 0; i < args.size(); ++i) {
+        if (!name_validity.RowIsValid(i) ||
+            (has_version_arg && !FlatVector::Validity(args.data[1]).RowIsValid(i))) {
+            result_validity.SetInvalid(i);
+            continue;
+        }
+        const string_t &n = name_data[i];
+        const uint8_t *version_ptr = nullptr;
+        size_t version_len = 0;
+        if (has_version_arg) {
+            // A non-null pointer even for '', so the empty string is read as
+            // a (refused) version rather than as "no version given".
+            static const uint8_t empty = 0;
+            const string_t &v = version_data[i];
+            version_ptr = v.GetSize() == 0
+                ? &empty
+                : reinterpret_cast<const uint8_t *>(v.GetData());
+            version_len = v.GetSize();
+        }
+        sv_emit_scalar_row(
+            result, i, "read_ossie_yaml_from_semantic_view",
+            [&](char **op, size_t *ol, char *eb, size_t ebl) {
+                return sv_read_ossie_yaml_from_semantic_view_exec_rust(
+                    reinterpret_cast<const uint8_t *>(n.GetData()), n.GetSize(),
+                    version_ptr, version_len,
+                    sp.empty() ? nullptr : sp.data(), sp.size(),
+                    op, ol, eb, ebl);
+            });
+    }
+    if (args.AllConstant()) {
+        result.SetVectorType(VectorType::CONSTANT_VECTOR);
+    }
+}
+
 // __sv_or_alter(new_def VARCHAR, view_name VARCHAR, schema VARCHAR) -> VARCHAR
 //
 // The definition a CREATE OR ALTER SEMANTIC VIEW writes (src/parse/native_sql.rs):
@@ -2818,6 +2890,35 @@ extern "C" {
             LogicalType::VARCHAR,
             sv_or_alter_exec,
             error_buf, error_buf_len);
+    }
+    bool sv_register_read_ossie_yaml_from_semantic_view(duckdb_database db_handle,
+                                                        char *error_buf,
+                                                        size_t error_buf_len) {
+        try {
+            ScalarFunctionSet set("read_ossie_yaml_from_semantic_view");
+            set.AddFunction(ScalarFunction(
+                "read_ossie_yaml_from_semantic_view", {LogicalType::VARCHAR},
+                LogicalType::VARCHAR, sv_read_ossie_yaml_from_semantic_view_exec));
+            set.AddFunction(ScalarFunction(
+                "read_ossie_yaml_from_semantic_view",
+                {LogicalType::VARCHAR, LogicalType::VARCHAR},
+                LogicalType::VARCHAR, sv_read_ossie_yaml_from_semantic_view_exec));
+            return sv_register_scalar_function_set(
+                db_handle, "read_ossie_yaml_from_semantic_view", std::move(set),
+                error_buf, error_buf_len);
+        } catch (const std::exception &e) {
+            if (error_buf != nullptr && error_buf_len > 0) {
+                snprintf(error_buf, error_buf_len,
+                    "sv_register_read_ossie_yaml_from_semantic_view failed: %s", e.what());
+            }
+            return false;
+        } catch (...) {
+            if (error_buf != nullptr && error_buf_len > 0) {
+                snprintf(error_buf, error_buf_len,
+                    "sv_register_read_ossie_yaml_from_semantic_view failed: unknown C++ exception");
+            }
+            return false;
+        }
     }
     bool sv_register_read_yaml_from_semantic_view(duckdb_database db_handle,
                                                   char *error_buf, size_t error_buf_len) {

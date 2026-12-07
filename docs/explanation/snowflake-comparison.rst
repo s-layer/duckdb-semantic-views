@@ -114,6 +114,12 @@ Concept Mapping
    * - Check YAML without creating
      - ``SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML`` with ``verify_only`` set to ``TRUE``
      - :ref:`verify_semantic_view_yaml() <ref-create-verify-yaml>`
+   * - Export as Ossie
+     - ``SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW``, Ossie 0.1.1 only
+     - :ref:`READ_OSSIE_YAML_FROM_SEMANTIC_VIEW <ref-read-ossie-yaml>`: 0.1.1 by default, the 0.3.0 draft on request. Snowflake writes its own features in a ``SNOWFLAKE`` extension and drops ASOF columns, range relationships, ``NON ADDITIVE BY`` and ``USING``; this export writes table metrics and synonyms as plain Ossie and keeps everything else in a ``COMMON`` extension entry
+   * - Import Ossie
+     - ``SYSTEM$CREATE_SEMANTIC_VIEW_FROM_OSSIE_YAML``
+     - Not supported yet
    * - Alter a view
      - ``ALTER SEMANTIC VIEW``
      - :ref:`ALTER SEMANTIC VIEW <ref-alter-semantic-view>` (RENAME TO, SET and UNSET of COMMENT and MAX_STALENESS, SET TAG, UNSET TAG)

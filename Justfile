@@ -303,6 +303,14 @@ test-show-scope-qualified: build
 test-get-ddl-qualified: build
     uv run test/integration/test_get_ddl_qualified_name.py
 
+# READ_OSSIE_YAML_FROM_SEMANTIC_VIEW on views CREATE built (ASOF, range, LOD,
+# window, semi-additive, many-to-many, inline query tables): each export, in
+# both Ossie versions, must validate against Apache Ossie's own JSON Schemas
+# (tests/data/ossie/) and keep what core Ossie lacks in its extension entry.
+# Needs real CREATE-stored definitions, which the Rust proptest only models.
+test-ossie-export: build
+    uv run test/integration/test_ossie_export.py
+
 # Query cancellation: con.interrupt() must stop a running semantic_view()
 # query, not be noticed only once the inner query has finished. The inner
 # query runs on a per-call Connection whose ClientContext holds its own
@@ -361,7 +369,7 @@ test-snowflake-parity: build
 # exact set the `python-integration` CI job runs (IntegrationChecks.yml) —
 # keep the two in sync by editing THIS recipe, not the workflow.
 # (test-ducklake-ci is excluded: it has its own dedicated CI job.)
-test-integration: test-engine-pins test-legacy-schema-spelling test-vtab-crash test-caret test-adbc test-adbc-queries test-large-view test-multi-db test-readonly test-concurrent test-load-idempotent test-load-version-guard test-yaml-file-create test-attach-migration test-readonly-fresh-drop test-chunk-boundary test-differential test-show-scope-case test-show-scope-qualified test-get-ddl-qualified test-interrupt test-examples test-sqllogictest-guards test-multi-statement-error test-standard-sql-python test-snowflake-parity
+test-integration: test-engine-pins test-legacy-schema-spelling test-vtab-crash test-caret test-adbc test-adbc-queries test-large-view test-multi-db test-readonly test-concurrent test-load-idempotent test-load-version-guard test-yaml-file-create test-attach-migration test-readonly-fresh-drop test-chunk-boundary test-differential test-show-scope-case test-show-scope-qualified test-get-ddl-qualified test-ossie-export test-interrupt test-examples test-sqllogictest-guards test-multi-statement-error test-standard-sql-python test-snowflake-parity
 
 # Run all tests: Rust unit tests + SQL logic tests + DuckLake integration + all Python integration suites
 # Note: test-iceberg requires `just setup-ducklake` first. test-ducklake-ci uses synthetic data.

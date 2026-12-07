@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_No unreleased changes yet._
+### Added
+
+- `READ_OSSIE_YAML_FROM_SEMANTIC_VIEW(name)` returns a semantic view as an [Apache Ossie](https://github.com/apache/ossie) (formerly Open Semantic Interchange) document, the vendor-neutral semantic model format Snowflake and dbt read and write; Snowflake's counterpart is `SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW`. It writes Ossie 0.1.1, the released version, by default. A second argument, `'0.3.0'`, writes the unreleased 0.3.0 draft instead, as an experiment that will follow the draft until Apache releases it. Tables, dimensions, facts, metrics, relationships, keys, comments, synonyms and named filters are written as core Ossie. Everything else (tags, `PRIVATE`, `NON ADDITIVE BY`, windows, `USING`, ASOF and range relationships, many-to-many cardinality, LOD members, variables, materializations and the Cortex Analyst metadata) goes in an extension entry under the native YAML format's keys, so the document holds the whole view. A tool that ignores the extension reads an ASOF, range or many-to-many relationship and a semi-additive or window metric differently, so it can compute other numbers; see the new how-to guide. Importing an Ossie document is not supported yet.
 
 ## [0.21.0] - 2026-12-06
 

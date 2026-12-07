@@ -26,12 +26,7 @@ use crate::model::SemanticViewDefinition;
 /// here — see `model::CURRENT_SCHEMA_VERSION`.)
 pub fn render_yaml_export(def: &SemanticViewDefinition) -> Result<String, String> {
     let mut export = def.clone();
-    export.created_on = None;
-    export.database_name = None;
-    export.schema_name = None;
-    export.resolution_schema_name = None;
-    export.temp_tables = Vec::new();
-    export.table_columns.clear();
+    strip_define_time_state(&mut export);
     // A relationship declared without a name keeps none in the export; the
     // import gives it the same generated name again.
     for j in export.joins.iter_mut().filter(|j| j.generated_name) {
@@ -40,6 +35,20 @@ pub fn render_yaml_export(def: &SemanticViewDefinition) -> Result<String, String
     }
 
     yaml_serde::to_string(&export).map_err(|e| format!("YAML serialization error: {e}"))
+}
+
+/// Clear the fields CREATE fills from its connection and the catalog rather
+/// than from the definition text: `created_on`, `database_name`,
+/// `schema_name`, `resolution_schema_name`, `temp_tables` and
+/// `table_columns`. Every export (native YAML, Ossie) leaves them out, since
+/// importing the export fills them again where it runs.
+pub(crate) fn strip_define_time_state(def: &mut SemanticViewDefinition) {
+    def.created_on = None;
+    def.database_name = None;
+    def.schema_name = None;
+    def.resolution_schema_name = None;
+    def.temp_tables = Vec::new();
+    def.table_columns.clear();
 }
 
 #[cfg(test)]
