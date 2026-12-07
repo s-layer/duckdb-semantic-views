@@ -157,11 +157,12 @@ struct Field {
     ext: Map<String, Value>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct OMetric {
     name: String,
     expr: String,
-    /// The table the metric is on, as stored; `None` for a view-level metric.
+    /// The name of the dataset the metric is on; `None` for a view-level
+    /// metric.
     source_table: Option<String>,
     datatype: Option<&'static str>,
     description: Option<String>,
@@ -213,6 +214,10 @@ fn leftover<T: Serialize>(value: &T, drop: &[&str]) -> Result<Map<String, Value>
 /// no portable form (lists, structs, intervals, UUIDs, ...).
 fn datatype(duckdb_type: &str) -> &'static str {
     let upper = duckdb_type.trim().to_ascii_uppercase();
+    // A list or array of any element type (`DECIMAL(18,2)[]`, `DATE[3]`).
+    if upper.ends_with(']') {
+        return "Opaque";
+    }
     let words: Vec<&str> = upper.split_whitespace().collect();
     if words.starts_with(&["TIMESTAMP", "WITH", "TIME", "ZONE"]) {
         return "DateTimeTz";
@@ -319,20 +324,29 @@ fn build(name: &str, def: &SemanticViewDefinition) -> Result<Model, String> {
         )?;
     }
 
+    let placed = member_datasets(&tables, &def);
     let mut view_metrics = Vec::new();
     for m in &def.metrics {
+        let index = match &m.source_table {
+            Some(alias) => Some(dataset_of(&m.name, alias)?),
+            None => None,
+        };
         let metric = OMetric {
             name: bare(&m.name),
             expr: m.expr.clone(),
-            source_table: m.source_table.clone(),
+            source_table: index.map(|i| datasets[i].name.clone()),
             datatype: m.output_type.as_deref().map(datatype),
             description: m.comment.clone(),
             synonyms: m.synonyms.clone(),
             ext: leftover(m, MEMBER_CORE)?,
         };
-        match &m.source_table {
-            Some(alias) => datasets[dataset_of(&m.name, alias)?].metrics.push(metric),
-            None => view_metrics.push(metric),
+        // A dataset metric must resolve within its dataset (0.3.0); one that
+        // reads another table is a model metric naming its dataset.
+        match index {
+            Some(i) if !reads_other_dataset(&m.expr, i, &tables, &placed) => {
+                datasets[i].metrics.push(metric);
+            }
+            _ => view_metrics.push(metric),
         }
     }
 
@@ -386,6 +400,70 @@ fn view_extension(
         }
     }
     Ok(ext)
+}
+
+/// Where each member lives, by name key: `Some(dataset)`, or `None` for a
+/// member on no dataset (an LOD member or a view-level metric). A dimension
+/// or fact with no table that is not LOD is the base table's, as
+/// [`place_field`] places it.
+fn member_datasets(
+    tables: &Tables<'_>,
+    def: &SemanticViewDefinition,
+) -> HashMap<String, Vec<Option<usize>>> {
+    let mut placed: HashMap<String, Vec<Option<usize>>> = HashMap::new();
+    // `on_base`: a member with no table is the base table's (a non-LOD
+    // dimension or fact); otherwise it is on no dataset.
+    let mut add = |name: &str, source: Option<&str>, on_base: bool| {
+        let at = match source {
+            Some(alias) => tables.lookup(alias),
+            None => on_base.then_some(0),
+        };
+        placed
+            .entry(crate::ident::normalize_ident_part(name))
+            .or_default()
+            .push(at);
+    };
+    for d in &def.dimensions {
+        add(
+            &d.name,
+            d.source_table.as_deref(),
+            !crate::graph::lod::is_lod_dimension(d),
+        );
+    }
+    for f in &def.facts {
+        add(
+            &f.name,
+            f.source_table.as_deref(),
+            !crate::graph::lod::is_lod_fact(f),
+        );
+    }
+    for m in &def.metrics {
+        add(&m.name, m.source_table.as_deref(), false);
+    }
+    placed
+}
+
+/// Does `expr`, a metric on dataset `own`, read another dataset: a reference
+/// qualified by another table's alias, or a bare reference to a member that
+/// lives elsewhere (another table's, or an LOD member)?
+fn reads_other_dataset(
+    expr: &str,
+    own: usize,
+    tables: &Tables<'_>,
+    placed: &HashMap<String, Vec<Option<usize>>>,
+) -> bool {
+    crate::expr_tokens::scan_references(expr).iter().any(|r| {
+        if r.is_bare() {
+            placed
+                .get(&r.key())
+                .is_some_and(|at| at.iter().any(|a| *a != Some(own)))
+        } else {
+            tables
+                .index
+                .get(&r.first_part_key())
+                .is_some_and(|i| *i != own)
+        }
+    })
 }
 
 /// A dimension or fact, as [`place_field`] needs it.
@@ -458,19 +536,23 @@ impl<'a> Tables<'a> {
         }
     }
 
-    /// The position of the table `alias` names (matched as `DuckDB` matches
-    /// identifiers), or an error naming `member`.
-    fn index_of(&self, member: &str, alias: &str) -> Result<usize, String> {
+    /// The position of the table `alias` names, matched as `DuckDB` matches
+    /// identifiers.
+    fn lookup(&self, alias: &str) -> Option<usize> {
         self.index
             .get(&crate::ident::normalize_ident_part(alias))
             .copied()
-            .ok_or_else(|| {
-                format!(
-                    "'{member}' in semantic view '{}' is on table '{alias}', which the view \
+    }
+
+    /// The position of the table `alias` names, or an error naming `member`.
+    fn index_of(&self, member: &str, alias: &str) -> Result<usize, String> {
+        self.lookup(alias).ok_or_else(|| {
+            format!(
+                "'{member}' in semantic view '{}' is on table '{alias}', which the view \
                      does not declare",
-                    self.view
-                )
-            })
+                self.view
+            )
+        })
     }
 }
 
@@ -887,12 +969,23 @@ fn metric_030(m: &OMetric) -> OutMetric {
     }
 }
 
+/// A model-level metric. One on a table that reads another dataset names
+/// its own dataset in the extension, as every 0.1.1 metric does.
+fn model_metric_030(m: &OMetric) -> OutMetric {
+    let mut out = m.clone();
+    if let Some(table) = &m.source_table {
+        out.ext
+            .insert("source_table".into(), Value::String(table.clone()));
+    }
+    metric_030(&out)
+}
+
 /// Does `expr` read exactly `column`, bare or qualified by the dataset?
 fn reads_column(expr: &str, dataset: &str, column: &str) -> bool {
     let Ok(parts) = crate::ident::parse_qualified_identifier_with_quoting(expr.trim()) else {
         return false;
     };
-    let key = |s: &str| s.to_lowercase();
+    let key = |s: &str| s.to_ascii_lowercase();
     match parts.as_slice() {
         [(c, _)] => key(c) == key(column),
         [(t, _), (c, _)] => key(t) == key(dataset) && key(c) == key(column),
@@ -903,7 +996,8 @@ fn reads_column(expr: &str, dataset: &str, column: &str) -> bool {
 /// Key columns resolved to field names: 0.3.0 keys and relationships name
 /// fields, not source columns.
 struct KeyFields {
-    /// `column -> field name`, per dataset, by lower-cased column.
+    /// `column -> field name`, per dataset, by column with ASCII case folded
+    /// (`DuckDB`'s identifier rule: `Ä` and `ä` are two columns).
     names: Vec<HashMap<String, String>>,
     /// Hidden fields added for columns no field reads, per dataset.
     added: Vec<Vec<OutField>>,
@@ -918,50 +1012,51 @@ impl KeyFields {
     }
 
     fn field_for(&mut self, model: &Model, index: usize, column: &str) -> String {
-        let key = column.to_lowercase();
+        let key = column.to_ascii_lowercase();
         if let Some(name) = self.names[index].get(&key) {
             return name.clone();
         }
         let d = &model.datasets[index];
-        let name = if let Some(f) = d
-            .fields
-            .iter()
-            .find(|f| f.name.to_lowercase() == key && reads_column(&f.expr, &d.name, column))
-        {
-            f.name.clone()
-        } else {
-            // Field and metric names share one namespace in a dataset.
-            let taken = |n: &str| {
-                let n = n.to_lowercase();
-                d.fields.iter().any(|f| f.name.to_lowercase() == n)
-                    || d.metrics.iter().any(|m| m.name.to_lowercase() == n)
-                    || self.added[index].iter().any(|f| f.name.to_lowercase() == n)
-            };
-            let mut name = column.to_string();
-            let mut n = 1;
-            while taken(&name) {
-                name = if n == 1 {
-                    format!("{column}_key")
-                } else {
-                    format!("{column}_key{n}")
+        let name =
+            if let Some(f) = d.fields.iter().find(|f| {
+                f.name.to_ascii_lowercase() == key && reads_column(&f.expr, &d.name, column)
+            }) {
+                f.name.clone()
+            } else {
+                // Field and metric names share one namespace in a dataset.
+                let taken = |n: &str| {
+                    let n = n.to_ascii_lowercase();
+                    d.fields.iter().any(|f| f.name.to_ascii_lowercase() == n)
+                        || d.metrics.iter().any(|m| m.name.to_ascii_lowercase() == n)
+                        || self.added[index]
+                            .iter()
+                            .any(|f| f.name.to_ascii_lowercase() == n)
                 };
-                n += 1;
-            }
-            let mut ext = Map::new();
-            ext.insert("key_column".into(), Value::Bool(true));
-            self.added[index].push(OutField {
-                name: name.clone(),
-                expression: expression_030(&crate::expand::quote_ident_if_needed(column)),
-                dimension: None,
-                label: None,
-                description: None,
-                datatype: None,
-                ai_context: None,
-                extended_metadata: Some(FieldMetadata { hidden: true }),
-                ext: ext_030(ext),
-            });
-            name
-        };
+                let mut name = column.to_string();
+                let mut n = 1;
+                while taken(&name) {
+                    name = if n == 1 {
+                        format!("{column}_key")
+                    } else {
+                        format!("{column}_key{n}")
+                    };
+                    n += 1;
+                }
+                let mut ext = Map::new();
+                ext.insert("key_column".into(), Value::Bool(true));
+                self.added[index].push(OutField {
+                    name: name.clone(),
+                    expression: expression_030(&crate::expand::quote_ident_if_needed(column)),
+                    dimension: None,
+                    label: None,
+                    description: None,
+                    datatype: None,
+                    ai_context: None,
+                    extended_metadata: Some(FieldMetadata { hidden: true }),
+                    ext: ext_030(ext),
+                });
+                name
+            };
         self.names[index].insert(key, name.clone());
         name
     }
@@ -972,7 +1067,7 @@ fn distinct(names: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     names
         .into_iter()
-        .filter(|n| seen.insert(n.to_lowercase()))
+        .filter(|n| seen.insert(n.to_ascii_lowercase()))
         .collect()
 }
 
@@ -1074,7 +1169,7 @@ fn write_030(model: &Model) -> OutModel {
         ai_context: model.instructions.clone().map(AiContext::Text),
         datasets,
         relationships,
-        metrics: model.metrics.iter().map(metric_030).collect(),
+        metrics: model.metrics.iter().map(model_metric_030).collect(),
         ext: ext_030(model.ext.clone()),
     }
 }
@@ -1155,6 +1250,11 @@ mod tests {
             ("TIMESTAMPTZ", "DateTimeTz"),
             ("timestamp with time zone", "DateTimeTz"),
             ("INTEGER[]", "Opaque"),
+            ("INTEGER[3]", "Opaque"),
+            ("DECIMAL(18,2)[]", "Opaque"),
+            ("VARCHAR(10)[]", "Opaque"),
+            ("TIMESTAMP WITH TIME ZONE[]", "Opaque"),
+            ("DATE[] ", "Opaque"),
             ("STRUCT(a INTEGER)", "Opaque"),
             ("INTERVAL", "Opaque"),
             ("UUID", "Opaque"),
@@ -1391,5 +1491,130 @@ relationships:
                 render_ossie_export("sales", &orders_view(), version).unwrap()
             );
         }
+    }
+    #[test]
+    fn list_of_dates_is_not_time() {
+        let mut def = orders_view();
+        def.dimensions[0].output_type = Some("TIMESTAMP WITH TIME ZONE[]".into());
+        let yaml = render_ossie_export("sales", &def, OssieVersion::V0_1_1).unwrap();
+        let doc: Value = yaml_serde::from_str(&yaml).unwrap();
+        let field = &doc["semantic_model"][0]["datasets"][0]["fields"][0];
+        assert_eq!(field["dimension"], serde_json::json!({}), "{yaml}");
+    }
+
+    /// 0.1.1 metrics all sit at model level, so `source_table` is what ties
+    /// one to its dataset: it names the dataset, not the alias as written.
+    #[test]
+    fn source_table_names_the_dataset() {
+        let mut def = orders_view();
+        def.tables[1].alias = "\"Ship To\"".into();
+        def.joins[0].table = "\"Ship To\"".into();
+        def.metrics[0].source_table = Some("O".into());
+        def.metrics.push(Metric {
+            name: "shipments".into(),
+            expr: "COUNT(\"Ship To\".id)".into(),
+            source_table: Some("\"SHIP TO\"".into()),
+            ..Default::default()
+        });
+        let yaml = render_ossie_export("sales", &def, OssieVersion::V0_1_1).unwrap();
+        let doc: Value = yaml_serde::from_str(&yaml).unwrap();
+        let model = &doc["semantic_model"][0];
+        assert_eq!(model["datasets"][1]["name"], "Ship To");
+        let sources: Vec<Value> = model["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                let data = m["custom_extensions"][0]["data"].as_str().unwrap();
+                let data: Value = serde_json::from_str(data).unwrap();
+                data[OSSIE_011_EXTENSION_KEY]["source_table"].clone()
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            [serde_json::json!("o"), serde_json::json!("Ship To")]
+        );
+    }
+
+    /// A 0.3.0 dataset metric must resolve within its dataset; one that reads
+    /// another table goes to the model, its extension naming its dataset.
+    #[test]
+    fn metric_reading_another_table_is_model_level() {
+        let mut def = orders_view();
+        def.facts.push(crate::model::Fact {
+            name: "rate".into(),
+            expr: "c.rate".into(),
+            source_table: Some("c".into()),
+            ..Default::default()
+        });
+        for (name, expr) in [
+            ("own", "SUM(o.amount) + COUNT(amount)"),
+            ("qualified", "SUM(o.amount * \"C\".discount)"),
+            ("bare_member", "SUM(o.amount * rate)"),
+            ("literal", "SUM(o.amount) || 'c.x'"),
+            ("over_view_metric", "AVG(per_order) OVER ()"),
+        ] {
+            def.metrics.push(Metric {
+                name: name.into(),
+                expr: expr.into(),
+                source_table: Some("o".into()),
+                ..Default::default()
+            });
+        }
+        def.metrics.push(Metric {
+            name: "per_order".into(),
+            expr: "revenue / own".into(),
+            ..Default::default()
+        });
+        let yaml = render_ossie_export("sales", &def, OssieVersion::V0_3_0).unwrap();
+        let doc: Value = yaml_serde::from_str(&yaml).unwrap();
+        let names = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|m| m["name"].as_str().unwrap().to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            names(&doc["datasets"][0]["metrics"]),
+            ["revenue", "own", "literal"]
+        );
+        assert_eq!(
+            names(&doc["metrics"]),
+            ["qualified", "bare_member", "over_view_metric", "per_order"]
+        );
+        for m in &doc["metrics"].as_array().unwrap()[..3] {
+            assert_eq!(
+                m["nonportable_extensions"][0]["data"][OSSIE_030_EXTENSION_KEY]["source_table"],
+                "o"
+            );
+        }
+    }
+
+    /// Keys match identifiers as `DuckDB` does, folding ASCII case only: `Ä`
+    /// and `ä` are two columns.
+    #[test]
+    fn key_columns_fold_ascii_only() {
+        let mut def = orders_view();
+        def.tables[0].pk_columns = vec!["\"Ä\"".into(), "ä".into()];
+        def.dimensions[0] = Dimension {
+            name: "Ä".into(),
+            expr: "o.\"Ä\"".into(),
+            source_table: Some("o".into()),
+            ..Default::default()
+        };
+        let yaml = render_ossie_export("sales", &def, OssieVersion::V0_3_0).unwrap();
+        let doc: Value = yaml_serde::from_str(&yaml).unwrap();
+        let o = &doc["datasets"][0];
+        assert_eq!(o["primary_key"], serde_json::json!(["Ä", "ä"]), "{yaml}");
+        let added = &o["fields"][1];
+        assert_eq!(added["name"], "ä");
+        let expr = added["expression"]["nonportable_dialects"][0]["expression"]
+            .as_str()
+            .unwrap();
+        assert!(reads_column(expr, "o", "ä"), "{expr}");
+        assert!(!reads_column(expr, "o", "Ä"), "{expr}");
     }
 }

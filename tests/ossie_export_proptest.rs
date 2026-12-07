@@ -147,8 +147,10 @@ fn bare(raw: &str) -> String {
     }
 }
 
+/// The match key of a name: unquoted, ASCII case folded (`DuckDB` folds
+/// ASCII only, so `Ä` and `ä` differ).
 fn key(raw: &str) -> String {
-    bare(raw).to_lowercase()
+    bare(raw).to_ascii_lowercase()
 }
 
 /// The extension object of an Ossie node: 0.1.1's `COMMON` entry, data a JSON
@@ -217,13 +219,81 @@ fn is_lod(expr: &str) -> bool {
     expr.contains("FIXED DIMENSIONS")
 }
 
+/// The name references in a generated expression, each as its unquoted
+/// parts: dot-joined runs of bare or `"quoted"` parts, skipping `'...'`
+/// literals and function-call heads. Written separately from the
+/// extension's scanner, for the generator's small expression language.
+fn references(expr: &str) -> Vec<Vec<String>> {
+    let chars: Vec<char> = expr.chars().collect();
+    let is_part = |c: char| c.is_alphanumeric() || c == '_' || !c.is_ascii();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\'' && chars.get(i + 1) == Some(&'\'') {
+                    i += 2;
+                } else if chars[i] == '\'' {
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            i += 1;
+        } else if c == '"' || is_part(c) {
+            let mut parts = Vec::new();
+            loop {
+                let mut part = String::new();
+                if chars.get(i) == Some(&'"') {
+                    i += 1;
+                    while i < chars.len() {
+                        if chars[i] == '"' && chars.get(i + 1) == Some(&'"') {
+                            part.push('"');
+                            i += 2;
+                        } else if chars[i] == '"' {
+                            i += 1;
+                            break;
+                        } else {
+                            part.push(chars[i]);
+                            i += 1;
+                        }
+                    }
+                } else {
+                    while i < chars.len() && is_part(chars[i]) {
+                        part.push(chars[i]);
+                        i += 1;
+                    }
+                }
+                parts.push(part);
+                let next = chars.get(i + 1).copied();
+                if chars.get(i) == Some(&'.') && next.is_some_and(|n| n == '"' || is_part(n)) {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let mut j = i;
+            while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+                j += 1;
+            }
+            if chars.get(j) != Some(&'(') {
+                out.push(parts);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Does a field expression read `column` (bare, or qualified by `dataset`)?
 fn reads_column(expr: &str, dataset: &str, column: &str) -> bool {
     match parse_qualified_identifier_with_quoting(expr.trim()) {
-        Ok(p) if p.len() == 1 => p[0].0.to_lowercase() == column.to_lowercase(),
+        Ok(p) if p.len() == 1 => p[0].0.eq_ignore_ascii_case(column),
         Ok(p) if p.len() == 2 => {
-            p[0].0.to_lowercase() == dataset.to_lowercase()
-                && p[1].0.to_lowercase() == column.to_lowercase()
+            p[0].0.eq_ignore_ascii_case(dataset) && p[1].0.eq_ignore_ascii_case(column)
         }
         _ => false,
     }
@@ -449,20 +519,65 @@ fn check_lossless(
         .unwrap_or(Value::Array(vec![]));
     let mut model_metric_count = 0;
     let mut dataset_metric_count = vec![0usize; datasets.len()];
+    // Which table each member is on: `None` for an LOD member or a view
+    // metric, the base table for any other member with no table.
+    let table_of = |alias: &str| def.tables.iter().position(|t| key(&t.alias) == key(alias));
+    let mut lives: Vec<(String, Option<usize>)> = Vec::new();
+    for (name, source, expr) in def
+        .dimensions
+        .iter()
+        .map(|d| (&d.name, &d.source_table, &d.expr))
+        .chain(
+            def.facts
+                .iter()
+                .map(|f| (&f.name, &f.source_table, &f.expr)),
+        )
+    {
+        let at = match source {
+            Some(alias) => table_of(alias),
+            None if is_lod(expr) => None,
+            None => Some(0),
+        };
+        lives.push((key(name), at));
+    }
+    for m in &def.metrics {
+        lives.push((key(&m.name), m.source_table.as_deref().and_then(table_of)));
+    }
+    // 0.3.0: a dataset metric resolves within its dataset, so one reading
+    // another table (by alias, or through a member placed elsewhere) is a
+    // model metric.
+    let reads_other = |expr: &str, own: usize| {
+        references(expr).iter().any(|parts| {
+            let first = parts[0].to_ascii_lowercase();
+            if parts.len() == 1 {
+                lives.iter().any(|(n, at)| *n == first && *at != Some(own))
+            } else {
+                def.tables
+                    .iter()
+                    .position(|t| key(&t.alias) == first)
+                    .is_some_and(|i| i != own)
+            }
+        })
+    };
     for m in &def.metrics {
         let mut want = expected_ext(m, METRIC_CORE);
-        let node = match (version, &m.source_table) {
-            (OssieVersion::V0_3_0, Some(alias)) => {
-                let d = dataset_for(Some(alias));
-                let i = datasets.iter().position(|x| std::ptr::eq(x, d)).unwrap();
+        let own = m
+            .source_table
+            .as_deref()
+            .map(|a| table_of(a).expect("generated metrics name declared tables"));
+        let node = match (version, own) {
+            (OssieVersion::V0_3_0, Some(i)) if !reads_other(&m.expr, i) => {
+                let d = &datasets[i];
                 dataset_metric_count[i] += 1;
                 let found = named(&d["metrics"], &bare(&m.name));
                 prop_assert_eq!(found.len(), 1, "metric {} once in {}", m.name, d["name"]);
                 found[0].clone()
             }
-            (_, source) => {
-                if let (OssieVersion::V0_1_1, Some(alias)) = (version, source) {
-                    want.insert("source_table".into(), Value::String(alias.clone()));
+            (_, own) => {
+                // A model metric on a table names its dataset.
+                if let Some(i) = own {
+                    let dataset = bare(&def.tables[i].alias);
+                    want.insert("source_table".into(), Value::String(dataset));
                 }
                 model_metric_count += 1;
                 let found = named(&model_metrics, &bare(&m.name));
@@ -584,7 +699,8 @@ fn check_lossless(
 /// unicode, a quoted keyword. Distinct case-insensitively.
 const ALIASES: &[&str] = &["o", "\"Ship To\"", "Cust", "région", "\"select\""];
 /// Column spellings, as written in keys and relationships.
-const COLUMNS: &[&str] = &["id", "\"Order ID\"", "Region", "ts", "k2"];
+/// `"Ä"` and `ä` are two columns: `DuckDB` folds ASCII case only.
+const COLUMNS: &[&str] = &["id", "\"Order ID\"", "Region", "ts", "k2", "\"Ä\"", "ä"];
 
 fn arb_text() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -944,7 +1060,11 @@ fn arb_def() -> impl Strategy<Value = SemanticViewDefinition> {
                 def.metrics.push(Metric {
                     expr: if window {
                         format!("AVG(met0) OVER (PARTITION BY EXCLUDING {first_dim})")
+                    } else if let Some(source) = source_table.as_deref().filter(|_| i % 2 == 1) {
+                        // Reads its own table only.
+                        format!("SUM({source}.amount)")
                     } else if source_table.is_some() {
+                        // Reads `o`: another table's, unless the metric is on `o`.
                         "SUM(o.amount)".into()
                     } else {
                         "met0 / NULLIF(COUNT(*), 0)".into()

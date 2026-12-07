@@ -67,14 +67,14 @@ One VARCHAR holding the document. Its shape depends on the version:
      - ``expression.dialects``, dialect ``ANSI_SQL``
      - ``expression.nonportable_dialects``, dialect ``DUCKDB``
    * - Metrics on a table
-     - In the model's ``metrics``; the extension's ``source_table`` names the table
-     - In the dataset's ``metrics``
+     - In the model's ``metrics``; the extension's ``source_table`` names the table's dataset
+     - In the dataset's ``metrics``. A metric whose expression reads another table (by its alias, or through a member on another table) is in the model's ``metrics`` instead, with ``source_table`` as in 0.1.1, because 0.3.0 requires a dataset metric to resolve within its dataset
    * - Keys and relationships
      - Name columns
      - Name fields. A key or relationship column that no dimension or fact reads gets a field of its own, marked ``hidden`` and ``key_column``; if a member already has the column's name, the field is named ``<column>_key``
    * - Types
      - Not written
-     - ``datatype`` from the member's declared ``output_type``, when it has one
+     - ``datatype`` from the member's declared ``output_type``, when it has one; ``Opaque`` for a type with no portable form, such as a list, array or struct
    * - Extension entries
      - ``custom_extensions``: vendor ``COMMON``, ``data`` a JSON string ``{"duckdb_semantic_views": {...}}``
      - ``nonportable_extensions``: vendor ``DUCKDB``, ``data`` an object ``{"semantic_views": {...}}``
