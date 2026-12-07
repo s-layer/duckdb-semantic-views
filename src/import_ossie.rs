@@ -723,7 +723,12 @@ impl Reader {
         let expr = self.expression(met, &owner)?;
         let on = match out.remove("source_table") {
             Some(Value::String(dataset)) => Some(tables.find(&dataset, &owner)?),
-            Some(Value::Null) | None => aggregated_table(&expr, tables, metrics),
+            Some(Value::Null) | None => {
+                // Its own name is no reference to itself: `cost: SUM(o.cost)`.
+                let own = crate::ident::normalize_ident_part(&slot(name));
+                let others: Vec<String> = metrics.iter().filter(|m| **m != own).cloned().collect();
+                aggregated_table(&expr, tables, &others)
+            }
             Some(_) => return Err(format!("{owner}'s source_table is not text")),
         };
         out.insert("name".into(), Value::String(slot(name)));
@@ -1201,6 +1206,23 @@ mod tests {
             assert_eq!(m.source_table.as_deref(), Some("orders"), "{n}");
         }
         crate::graph::check_for_create(&mut def).unwrap_or_else(|e| panic!("{}", e.message));
+    }
+
+    #[test]
+    fn metric_named_like_its_column_over_two_datasets_is_refused() {
+        // A metric's own name is no metric reference: `orders.cost` is a column
+        // here, so this reads two tables, as it would under any other name.
+        let text = doc_011(
+            &two_datasets(),
+            REL,
+            &format!(
+                "[{{name: cost, expression: {}}}]",
+                ansi("SUM(orders.cost) + COUNT(customers.id)")
+            ),
+        );
+        assert_eq!(import_ok(&text).metrics[0].source_table, None);
+        let e = create_err(&text);
+        assert!(e.contains("cost"), "{e}");
     }
 
     #[test]
