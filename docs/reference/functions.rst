@@ -39,6 +39,9 @@ Function Inventory
    * - :ref:`read_yaml_from_semantic_view() <ref-read-yaml>`
      - scalar
      - Return a stored view's definition as YAML, ready to re-import with ``CREATE SEMANTIC VIEW ... FROM YAML``.
+   * - :ref:`read_ossie_yaml_from_semantic_view(view_name [, version]) <ref-read-ossie-yaml>`
+     - scalar
+     - Return a stored view as an Apache Ossie YAML document (0.1.1 by default; ``'0.3.0'`` for the experimental draft).
    * - :ref:`verify_semantic_view_yaml(view_name, yaml) <ref-create-verify-yaml>`
      - table
      - Check a YAML definition as ``CREATE SEMANTIC VIEW ... FROM YAML`` would, without creating anything.
@@ -143,6 +146,7 @@ DuckDB 2.0's ``duckdb_functions()`` has an ``extension_name`` column, but it is 
    │ get_ddl                             │ scalar        │ metadata │
    │ list_semantic_views                 │ table         │ metadata │
    │ list_terse_semantic_views           │ table         │ metadata │
+   │ read_ossie_yaml_from_semantic_view  │ scalar        │ metadata │
    │ read_yaml_from_semantic_view        │ scalar        │ metadata │
    │ show_columns_in_semantic_view       │ table         │ metadata │
    │ show_semantic_dimensions            │ table         │ metadata │
@@ -271,7 +275,7 @@ The ``search_path`` Parameter
 
 Every table function the extension registers has a named parameter called ``search_path`` (type ``VARCHAR[]``). It is **reserved**: each function reads the session's ``search_path`` itself, so an unqualified view name resolves the way an unqualified table name does, and the parameter is kept only so that views stored by releases before 0.16.0, whose SQL text carries it, still bind. Do not pass it yourself. To control which schema an unqualified name resolves to, set DuckDB's ``search_path`` setting, or qualify the view name (``'analytics.sales'``). See :ref:`ref-create-semantic-view` for the resolution rule.
 
-The scalar functions (``get_ddl`` and ``read_yaml_from_semantic_view``) have no ``search_path`` parameter; they read the session's path the same way (see :ref:`ref-get-ddl-resolution`).
+The scalar functions (``get_ddl``, ``read_yaml_from_semantic_view`` and ``read_ossie_yaml_from_semantic_view``) have no ``search_path`` parameter; they read the session's path the same way (see :ref:`ref-get-ddl-resolution`).
 
 
 .. _ref-functions-subqueries:

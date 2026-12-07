@@ -198,10 +198,14 @@ bool sv_register_show_semantic_dimensions_for_metric(duckdb_database db_handle,
 //          [, use_fully_qualified_names BOOLEAN]) -> VARCHAR` — 2 or 3 args,
 //   registered as one `ScalarFunctionSet` (TECH-DEBT #25).
 // `read_yaml_from_semantic_view(name VARCHAR) -> VARCHAR` — 1 arg.
+// `read_ossie_yaml_from_semantic_view(name VARCHAR [, version VARCHAR])
+//   -> VARCHAR` — 1 or 2 args, one `ScalarFunctionSet`.
 bool sv_register_get_ddl(duckdb_database db_handle,
                          char *error_buf, size_t error_buf_len);
 bool sv_register_read_yaml_from_semantic_view(duckdb_database db_handle,
                                               char *error_buf, size_t error_buf_len);
+bool sv_register_read_ossie_yaml_from_semantic_view(duckdb_database db_handle,
+                                                    char *error_buf, size_t error_buf_len);
 
 // Phase 65 Plan 05 Task 5 (Wave 5) — register the migrated
 // `explain_semantic_view(view_name VARCHAR, dimensions := LIST(VARCHAR),

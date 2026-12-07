@@ -21,6 +21,7 @@ pub mod parse;
 pub mod or_alter;
 pub mod query;
 pub mod render_ddl;
+pub mod render_ossie;
 pub mod render_yaml;
 pub(crate) mod sql_lit;
 pub mod util;
@@ -443,6 +444,10 @@ mod extension {
         (
             "read_yaml_from_semantic_view",
             sv_register_read_yaml_from_semantic_view
+        ),
+        (
+            "read_ossie_yaml_from_semantic_view",
+            sv_register_read_ossie_yaml_from_semantic_view
         ),
         ("semantic_view", sv_register_semantic_view),
         ("explain_semantic_view", sv_register_explain_semantic_view),

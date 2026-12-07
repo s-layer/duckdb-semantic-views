@@ -69,6 +69,11 @@ syn = { version = "3", features = ["full", "visit"] }
 # walker (D-11) catches any path that bypasses the newtype (e.g., a raw
 # `ffi::duckdb_connection` re-introduced inadvertently).
 walkdir = "2"
+# `jsonschema` validates the Ossie export (`tests/ossie_export_proptest.rs`)
+# against Apache Ossie's own JSON Schemas in tests/data/ossie/. Default
+# features off: they fetch remote `$ref`s over HTTP, which the vendored
+# schemas do not use.
+jsonschema = { version = "0.64", default-features = false }
 
 [dev-dependencies.cargo-husky]
 version = "1"

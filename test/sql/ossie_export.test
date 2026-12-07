@@ -1,0 +1,141 @@
+# READ_OSSIE_YAML_FROM_SEMANTIC_VIEW(name [, version]): the Ossie export.
+#
+# The document's content is checked elsewhere: field by field, and against
+# Apache Ossie's own JSON Schemas, by tests/ossie_export_proptest.rs
+# (generated definitions) and test/integration/test_ossie_export.py (views
+# CREATE built). This file pins the function itself on the load -> DDL ->
+# query path: both arities, the default version, the version spellings and
+# refusals, NULLs, name resolution, and a missing view.
+
+require semantic_views
+
+statement ok
+CREATE TABLE oe_orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount DECIMAL(10,2), region VARCHAR);
+
+statement ok
+CREATE TABLE oe_customers (id INTEGER PRIMARY KEY, name VARCHAR);
+
+statement ok
+CREATE SCHEMA oe_other;
+
+statement ok
+CREATE SEMANTIC VIEW oe_sales AS
+  TABLES (o AS oe_orders PRIMARY KEY (id) WITH SYNONYMS ('sales orders'), c AS oe_customers PRIMARY KEY (id))
+  RELATIONSHIPS (orders_to_customers AS o (customer_id) REFERENCES c)
+  DIMENSIONS (o.region AS o.region WITH TAG (S_LAYER_KIND = 'category'), c.customer_name AS c.name)
+  METRICS (o.revenue AS SUM(o.amount))
+  COMMENT = 'Sales';
+
+# --- The default version is 0.1.1 -------------------------------------------
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales') = READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales', '0.1.1');
+----
+true
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales') LIKE 'version: 0.1.1
+semantic_model:
+- name: oe_sales
+  description: Sales
+%';
+----
+true
+
+# 0.1.1: expressions under ANSI_SQL, our state in a COMMON entry whose data is
+# a JSON string, the metric's table recorded there.
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales') LIKE '%- dialect: ANSI_SQL%'
+   AND READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales') NOT LIKE '%DUCKDB%'
+   AND READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales') LIKE '%vendor_name: COMMON%'
+   AND READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales') LIKE '%{"duckdb_semantic_views":{"source_table":"o"}}%'
+   AND READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales') LIKE '%"tags":[{"name":{"tag":"S_LAYER_KIND"},"value":"category"}]%';
+----
+true
+
+# --- 0.3.0 (experimental): the draft's version string either way -------------
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales', '0.3.0') = READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales', '0.3.0.dev0');
+----
+true
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales', '0.3.0') LIKE 'version: 0.3.0.dev0
+name: oe_sales
+description: Sales
+%';
+----
+true
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales', ' 0.3.0 ') LIKE '%- dialect: DUCKDB%'
+   AND READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales', '0.3.0') NOT LIKE '%ANSI_SQL%'
+   AND READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales', '0.3.0') NOT LIKE '%custom_extensions%'
+   AND READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales', '0.3.0') LIKE '%vendor_name: DUCKDB%';
+----
+true
+
+# --- Other versions are refused, before the view is looked up ----------------
+
+statement error
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales', '0.2.0');
+----
+unsupported Ossie version '0.2.0'; supported versions are '0.1.1' (the default) and '0.3.0'
+
+statement error
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales', '');
+----
+unsupported Ossie version ''
+
+statement error
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('no_such_view', 'latest');
+----
+unsupported Ossie version 'latest'
+
+# --- NULL in, NULL out ------------------------------------------------------
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW(NULL) IS NULL;
+----
+true
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales', NULL) IS NULL;
+----
+true
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW(NULL, '0.3.0') IS NULL;
+----
+true
+
+# --- Per-row arguments -------------------------------------------------------
+
+query II
+SELECT v, READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_sales', v) LIKE 'version: ' || v || '%'
+FROM (VALUES ('0.1.1'), ('0.3.0.dev0')) t(v) ORDER BY v;
+----
+0.1.1	true
+0.3.0.dev0	true
+
+# --- Name resolution, as READ_YAML_FROM_SEMANTIC_VIEW resolves it -------------
+
+query I
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('main.oe_sales') = READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('OE_SALES');
+----
+true
+
+statement error
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('no_such_view');
+----
+semantic view 'no_such_view' does not exist
+
+statement error
+SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oe_other.oe_sales');
+----
+does not exist
+
+statement ok
+DROP SEMANTIC VIEW oe_sales;
