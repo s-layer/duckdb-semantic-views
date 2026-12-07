@@ -150,26 +150,48 @@ pub struct MemberTypes {
     dimensions: HashMap<String, String>,
     metrics: HashMap<String, String>,
     facts: HashMap<String, String>,
+    /// A member whose name another table's member shares is typed under its
+    /// internal name (`expand::lower_shared_names`): (table key, name key)
+    /// -> that name.
+    renamed: HashMap<(String, String), String>,
+    /// The first table's alias, the table of a member declared without one.
+    first_table: Option<String>,
 }
 
 impl MemberTypes {
-    /// The reported type of dimension `name`: the probed type, else the
-    /// declared `output_type`, else empty.
-    #[must_use]
-    pub fn dimension(&self, name: &str, declared: Option<&String>) -> String {
-        pick(self.dimensions.get(name), declared)
+    /// The name `table`'s member `name` was typed under.
+    fn typed_name<'a>(&'a self, table: Option<&str>, name: &'a str) -> &'a str {
+        if self.renamed.is_empty() {
+            return name;
+        }
+        let Some(table) = table.or(self.first_table.as_deref()) else {
+            return name;
+        };
+        let key = (
+            crate::ident::normalize_ident_part(table),
+            crate::ident::normalize_ident_part(name),
+        );
+        self.renamed.get(&key).map_or(name, String::as_str)
     }
 
-    /// The reported type of metric `name` (see [`Self::dimension`]).
+    /// The reported type of `table`'s dimension `name` (`table` as its
+    /// `source_table` holds it): the probed type, else the declared
+    /// `output_type`, else empty.
     #[must_use]
-    pub fn metric(&self, name: &str, declared: Option<&String>) -> String {
-        pick(self.metrics.get(name), declared)
+    pub fn dimension(&self, table: Option<&str>, name: &str, declared: Option<&String>) -> String {
+        pick(self.dimensions.get(self.typed_name(table, name)), declared)
     }
 
-    /// The reported type of fact `name` (see [`Self::dimension`]).
+    /// The reported type of `table`'s metric `name` (see [`Self::dimension`]).
     #[must_use]
-    pub fn fact(&self, name: &str, declared: Option<&String>) -> String {
-        pick(self.facts.get(name), declared)
+    pub fn metric(&self, table: Option<&str>, name: &str, declared: Option<&String>) -> String {
+        pick(self.metrics.get(self.typed_name(table, name)), declared)
+    }
+
+    /// The reported type of `table`'s fact `name` (see [`Self::dimension`]).
+    #[must_use]
+    pub fn fact(&self, table: Option<&str>, name: &str, declared: Option<&String>) -> String {
+        pick(self.facts.get(self.typed_name(table, name)), declared)
     }
 }
 
@@ -198,6 +220,11 @@ pub fn infer_member_types(
     cancelled: &dyn Fn() -> bool,
     probe: &mut dyn FnMut(&str) -> Result<Vec<ProbedColumn>, ProbeError>,
 ) -> Result<MemberTypes, Interrupted> {
+    // A member whose name another table's member shares is probed under its
+    // internal name, which a request can name alone (`expand::shared_names`).
+    let shared = crate::expand::SharedNames::of(def);
+    let lowered = crate::expand::lower_shared_names(def).ok();
+    let def = lowered.as_deref().unwrap_or(def);
     // PRIVATE members are typed too: probe a copy in which nothing is private.
     let def = public_copy(def);
     // A member on (or below) a role-playing table cannot be queried without a
@@ -211,7 +238,18 @@ pub fn infer_member_types(
         probe,
         last_failure: None,
     };
-    let mut out = MemberTypes::default();
+    let mut out = MemberTypes {
+        renamed: shared
+            .iter()
+            .flat_map(crate::expand::SharedNames::renames)
+            .map(|(key, internal)| (key, internal.to_string()))
+            .collect(),
+        first_table: shared
+            .as_ref()
+            .and(def.tables.first())
+            .map(|t| t.alias.clone()),
+        ..MemberTypes::default()
+    };
 
     if wanted.dimensions {
         let names: Vec<String> = def.dimensions.iter().map(|d| d.name.clone()).collect();
@@ -309,6 +347,11 @@ pub fn first_unbound_member(
     probe: &mut dyn FnMut(&str) -> Result<Vec<ProbedColumn>, ProbeError>,
 ) -> Result<Option<UnboundMember>, Interrupted> {
     let typed = infer_member_types(view_name, def, Wanted::ALL, cancelled, probe)?;
+    // Probed as `infer_member_types` probes them: a shared name under its
+    // internal name, reported as `table.name`.
+    let shared = crate::expand::SharedNames::of(def);
+    let shared_lowered = crate::expand::lower_shared_names(def).ok();
+    let def = shared_lowered.as_deref().unwrap_or(def);
     let def = public_copy(def);
     let one_role = single_role_copy(&def);
     let lowered = lod_lowered_copies(&def, one_role.as_ref());
@@ -360,11 +403,11 @@ pub fn first_unbound_member(
             }
         }
         if let (false, Some(error)) = (binds, first_error) {
-            return Ok(Some(UnboundMember {
-                kind,
-                name: name.to_string(),
-                error,
-            }));
+            let name = shared
+                .as_ref()
+                .and_then(|s| s.written(name))
+                .unwrap_or_else(|| name.to_string());
+            return Ok(Some(UnboundMember { kind, name, error }));
         }
     }
     // Every physical table is resolved too, as Snowflake resolves each logical
@@ -622,7 +665,9 @@ impl Prober<'_, '_> {
             || !cols
                 .iter()
                 .zip(&expected)
-                .all(|(c, n)| crate::ident::ident_matches(n, &c.name))
+                // A column's name is one identifier, dots and all, as a
+                // name stored quoted (`"o.region"`) is.
+                .all(|(c, n)| crate::ident::ident_matches(n, &crate::expand::quote_ident(&c.name)))
         {
             return Ok(None);
         }
@@ -845,17 +890,55 @@ mod tests {
     fn dimensions_report_their_column_types() {
         let db = db(ORDERS);
         let t = types_on(&db, &def_from(ORDERS_VIEW), Wanted::DIMENSIONS);
-        assert_eq!(t.dimension("region", None), "VARCHAR");
-        assert_eq!(t.dimension("placed", None), "DATE");
-        assert_eq!(t.dimension("tags", None), "VARCHAR[]");
+        assert_eq!(t.dimension(None, "region", None), "VARCHAR");
+        assert_eq!(t.dimension(None, "placed", None), "DATE");
+        assert_eq!(t.dimension(None, "tags", None), "VARCHAR[]");
+    }
+
+    /// Two tables' members of one name are each typed as their own table's
+    /// (`expand::shared_names`).
+    #[test]
+    fn members_of_a_name_two_tables_share_are_typed_by_table() {
+        let db = db(ORDERS);
+        let def = def_from(
+            "AS
+            TABLES (o AS orders PRIMARY KEY (id), c AS customers PRIMARY KEY (id))
+            RELATIONSHIPS (oc AS o(cust_id) REFERENCES c)
+            FACTS (o.size AS o.qty, c.size AS c.tier)
+            DIMENSIONS (o.region AS o.region, c.region AS c.tier)
+            METRICS (o.total AS SUM(size), c.total AS MAX(size))",
+        );
+        let t = types_on(&db, &def, Wanted::ALL);
+        assert_eq!(t.dimension(Some("o"), "region", None), "VARCHAR");
+        assert_eq!(t.dimension(Some("c"), "region", None), "SMALLINT");
+        assert_eq!(t.fact(Some("o"), "size", None), "INTEGER");
+        assert_eq!(t.fact(Some("c"), "size", None), "SMALLINT");
+        assert_eq!(t.metric(Some("o"), "total", None), "HUGEINT");
+        assert_eq!(t.metric(Some("c"), "total", None), "SMALLINT");
+    }
+
+    /// A name stored quoted with a dot in it (`"o.size"`) is one identifier,
+    /// and so is its output column's name.
+    #[test]
+    fn a_member_declared_with_a_quoted_dotted_name_is_typed() {
+        let db = db(ORDERS);
+        let def = def_from(
+            "AS
+            TABLES (o AS orders PRIMARY KEY (id))
+            FACTS (o.\"o.size\" AS o.qty)
+            DIMENSIONS (o.\"o.region\" AS o.region)",
+        );
+        let t = types_on(&db, &def, Wanted::ALL);
+        assert_eq!(t.dimension(Some("o"), "\"o.region\"", None), "VARCHAR");
+        assert_eq!(t.fact(Some("o"), "\"o.size\"", None), "INTEGER");
     }
 
     #[test]
     fn quoted_mixed_case_dimension_on_a_joined_table_is_typed() {
         let db = db(ORDERS);
         let t = types_on(&db, &def_from(ORDERS_VIEW), Wanted::DIMENSIONS);
-        assert_eq!(t.dimension("\"Customer Name\"", None), "VARCHAR");
-        assert_eq!(t.dimension("tier", None), "SMALLINT");
+        assert_eq!(t.dimension(None, "\"Customer Name\"", None), "VARCHAR");
+        assert_eq!(t.dimension(None, "tier", None), "SMALLINT");
     }
 
     /// Aggregates whose type differs from their input's.
@@ -863,25 +946,25 @@ mod tests {
     fn aggregate_metrics_report_the_aggregate_type() {
         let db = db(ORDERS);
         let t = types_on(&db, &def_from(ORDERS_VIEW), Wanted::METRICS);
-        assert_eq!(t.metric("order_count", None), "BIGINT");
-        assert_eq!(t.metric("avg_qty", None), "DOUBLE");
+        assert_eq!(t.metric(None, "order_count", None), "BIGINT");
+        assert_eq!(t.metric(None, "avg_qty", None), "DOUBLE");
         // SUM over an integer column is a HUGEINT, and is reported as one.
-        assert_eq!(t.metric("total_qty", None), "HUGEINT");
-        assert_eq!(t.metric("total_amount", None), "DECIMAL(38,2)");
+        assert_eq!(t.metric(None, "total_qty", None), "HUGEINT");
+        assert_eq!(t.metric(None, "total_amount", None), "DECIMAL(38,2)");
     }
 
     #[test]
     fn derived_metric_is_typed() {
         let db = db(ORDERS);
         let t = types_on(&db, &def_from(ORDERS_VIEW), Wanted::METRICS);
-        assert_eq!(t.metric("avg_order", None), "DOUBLE");
+        assert_eq!(t.metric(None, "avg_order", None), "DOUBLE");
     }
 
     #[test]
     fn window_metric_is_typed_with_its_required_dimensions() {
         let db = db(ORDERS);
         let t = types_on(&db, &def_from(ORDERS_VIEW), Wanted::METRICS);
-        assert_eq!(t.metric("qty_lag", None), "HUGEINT");
+        assert_eq!(t.metric(None, "qty_lag", None), "HUGEINT");
     }
 
     /// The semi-additive metric cannot share a query with the derived one
@@ -891,23 +974,23 @@ mod tests {
     fn semi_additive_metric_is_typed_when_the_batch_cannot_expand() {
         let db = db(ORDERS);
         let t = types_on(&db, &def_from(ORDERS_VIEW), Wanted::METRICS);
-        assert_eq!(t.metric("closing_amount", None), "DECIMAL(38,2)");
-        assert_eq!(t.metric("order_count", None), "BIGINT");
+        assert_eq!(t.metric(None, "closing_amount", None), "DECIMAL(38,2)");
+        assert_eq!(t.metric(None, "order_count", None), "BIGINT");
     }
 
     #[test]
     fn private_members_are_typed() {
         let db = db(ORDERS);
         let t = types_on(&db, &def_from(ORDERS_VIEW), Wanted::ALL);
-        assert_eq!(t.metric("score_sum", None), "DOUBLE");
-        assert_eq!(t.fact("raw_score", None), "DOUBLE");
+        assert_eq!(t.metric(None, "score_sum", None), "DOUBLE");
+        assert_eq!(t.fact(None, "raw_score", None), "DOUBLE");
     }
 
     #[test]
     fn facts_report_their_row_level_type() {
         let db = db(ORDERS);
         let t = types_on(&db, &def_from(ORDERS_VIEW), Wanted::FACTS);
-        assert_eq!(t.fact("line_total", None), "DECIMAL(18,2)");
+        assert_eq!(t.fact(None, "line_total", None), "DECIMAL(18,2)");
     }
 
     /// A dropped source table empties only its own members' types.
@@ -925,10 +1008,10 @@ mod tests {
         );
         unsafe { db.exec("DROP TABLE gone") };
         let t = types_on(&db, &def, Wanted::ALL);
-        assert_eq!(t.dimension("k", None), "VARCHAR");
-        assert_eq!(t.dimension("g_dim", None), "");
-        assert_eq!(t.metric("n_total", None), "HUGEINT");
-        assert_eq!(t.metric("g_total", None), "");
+        assert_eq!(t.dimension(None, "k", None), "VARCHAR");
+        assert_eq!(t.dimension(None, "g_dim", None), "");
+        assert_eq!(t.metric(None, "n_total", None), "HUGEINT");
+        assert_eq!(t.metric(None, "g_total", None), "");
     }
 
     /// A legacy definition's declared `output_type` is the fallback when the
@@ -940,10 +1023,10 @@ mod tests {
         def.dimensions[0].output_type = Some("VARCHAR(10)".to_string());
         let t = types_on(&db, &def, Wanted::DIMENSIONS);
         assert_eq!(
-            t.dimension("d", def.dimensions[0].output_type.as_ref()),
+            t.dimension(None, "d", def.dimensions[0].output_type.as_ref()),
             "VARCHAR(10)"
         );
-        assert_eq!(t.dimension("d", None), "");
+        assert_eq!(t.dimension(None, "d", None), "");
     }
 
     /// Cost guard: a view whose members can share a query costs one probe per
@@ -963,9 +1046,9 @@ mod tests {
             unsafe { probe_output_types(db.conn, sql) }
         });
         assert_eq!(calls, 3, "one probe per member kind");
-        assert_eq!(t.dimension("d4", None), "DOUBLE");
-        assert_eq!(t.metric("m2", None), "BIGINT");
-        assert_eq!(t.fact("f2", None), "DECIMAL(10,2)");
+        assert_eq!(t.dimension(None, "d4", None), "DOUBLE");
+        assert_eq!(t.metric(None, "m2", None), "BIGINT");
+        assert_eq!(t.fact(None, "f2", None), "DECIMAL(10,2)");
 
         let mut calls = 0usize;
         let _ = infer(&def, Wanted::DIMENSIONS, &mut |sql| {
@@ -990,9 +1073,9 @@ mod tests {
             unsafe { probe_output_types(db.conn, sql) }
         });
         assert_eq!(calls, 1 + 3, "one batch, then one probe per dimension");
-        assert_eq!(t.dimension("d1", None), "VARCHAR");
-        assert_eq!(t.dimension("d2", None), "");
-        assert_eq!(t.dimension("d3", None), "INTEGER");
+        assert_eq!(t.dimension(None, "d1", None), "VARCHAR");
+        assert_eq!(t.dimension(None, "d2", None), "");
+        assert_eq!(t.dimension(None, "d3", None), "INTEGER");
     }
 
     /// A probe column that does not line up with the requested member (a
@@ -1038,26 +1121,26 @@ mod tests {
     fn role_played_dimension_is_typed() {
         let db = db(FLIGHTS);
         let t = types_on(&db, &def_from(FLIGHTS_VIEW), Wanted::DIMENSIONS);
-        assert_eq!(t.dimension("city", None), "VARCHAR");
-        assert_eq!(t.dimension("carrier", None), "VARCHAR");
+        assert_eq!(t.dimension(None, "city", None), "VARCHAR");
+        assert_eq!(t.dimension(None, "carrier", None), "VARCHAR");
     }
 
     #[test]
     fn role_played_fact_is_typed() {
         let db = db(FLIGHTS);
         let t = types_on(&db, &def_from(FLIGHTS_VIEW), Wanted::FACTS);
-        assert_eq!(t.fact("elev_m", None), "DECIMAL(15,4)");
-        assert_eq!(t.fact("dist_km", None), "DOUBLE");
+        assert_eq!(t.fact(None, "elev_m", None), "DECIMAL(15,4)");
+        assert_eq!(t.fact(None, "dist_km", None), "DOUBLE");
     }
 
     #[test]
     fn role_played_metric_is_typed() {
         let db = db(FLIGHTS);
         let t = types_on(&db, &def_from(FLIGHTS_VIEW), Wanted::METRICS);
-        assert_eq!(t.metric("max_elevation", None), "INTEGER");
-        assert_eq!(t.metric("departures", None), "BIGINT");
-        assert_eq!(t.metric("arrivals", None), "BIGINT");
-        assert_eq!(t.metric("total_dist", None), "DOUBLE");
+        assert_eq!(t.metric(None, "max_elevation", None), "INTEGER");
+        assert_eq!(t.metric(None, "departures", None), "BIGINT");
+        assert_eq!(t.metric(None, "arrivals", None), "BIGINT");
+        assert_eq!(t.metric(None, "total_dist", None), "DOUBLE");
     }
 
     // ---- Cancellation (PR #248 review) --------------------------------------

@@ -69,12 +69,15 @@
 //! other way either fails to bind or, reading the noise, disagrees with it.
 
 use proptest::prelude::*;
-use semantic_views::expand::{expand, DimensionName, MetricName, QueryRequest};
+use semantic_views::expand::{
+    expand, lower_shared_names, output_column_names, DimensionName, MetricName, QueryRequest,
+    SharedNames,
+};
 use semantic_views::model::{
     AccessModifier, Cardinality, Dimension, Fact, Join, Metric, SemanticViewDefinition, TableRef,
 };
 use semantic_views::query::expr_items::lower_expression_items;
-use semantic_views::query::items::RequestItems;
+use semantic_views::query::items::{lower_shared_items, RequestItems};
 
 /// A generated star-schema instance: `n_u` parent rows and a list of child
 /// rows. Parent row `i` has id `i` (distinct, so the declared PK holds),
@@ -434,6 +437,10 @@ struct Case {
     /// Phase 8.1: every member expression written bare, with the tables'
     /// columns recorded ([`bare_twin`]).
     bare: bool,
+    /// Shared member names: every member of a table gets a decoy of its name
+    /// on `s`, and the query names each member with its table
+    /// ([`shared_twin`]).
+    shared: bool,
 }
 
 /// The definition a case queries: [`build_def`], written bare when the case
@@ -441,6 +448,7 @@ struct Case {
 fn def_for(case: &Case) -> SemanticViewDefinition {
     let def = build_def();
     let def = if case.bare { bare_twin(def) } else { def };
+    let def = if case.shared { shared_twin(def) } else { def };
     with_inline_tables(def, &case.inline)
 }
 
@@ -517,6 +525,121 @@ fn bare_twin(mut def: SemanticViewDefinition) -> SemanticViewDefinition {
             ((*t).to_string(), all.map(str::to_string).collect())
         })
         .collect();
+    def
+}
+
+/// The value every decoy member of [`shared_twin`] adds, far from any
+/// generated value.
+const SHARED_DECOY: i64 = 7000;
+
+/// Each member of [`build_def`] that belongs to a table other than `s`, as
+/// `(name, table)`: the names [`shared_twin`] gives a decoy.
+fn shared_owners() -> Vec<(String, String)> {
+    let def = build_def();
+    let first = def.tables[0].alias.clone();
+    let dims = def.dimensions.iter().map(|d| {
+        (
+            d.name.clone(),
+            Some(d.source_table.clone().unwrap_or_else(|| first.clone())),
+        )
+    });
+    let facts = def
+        .facts
+        .iter()
+        .map(|f| (f.name.clone(), f.source_table.clone()));
+    let metrics = def
+        .metrics
+        .iter()
+        .map(|m| (m.name.clone(), m.source_table.clone()));
+    dims.chain(facts)
+        .chain(metrics)
+        .filter_map(|(name, table)| table.filter(|t| t != "s").map(|t| (name, t)))
+        .collect()
+}
+
+/// `text` with each bare reference to a member [`shared_owners`] lists
+/// written with its table, unless `own` (the table of the member `text`
+/// belongs to; `None` for a derived metric or a query) holds it: a table's
+/// own expressions read a bare name as its own member, anything else must
+/// name a shared member with its table.
+fn qualify_shared(text: &str, owners: &[(String, String)], own: Option<&str>) -> String {
+    let bytes = text.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if word(bytes[i]) && (i == 0 || !(word(bytes[i - 1]) || bytes[i - 1] == b'.')) {
+            let end = (i..bytes.len())
+                .find(|&j| !word(bytes[j]))
+                .unwrap_or(bytes.len());
+            let w = &text[i..end];
+            let qualifier = bytes.get(end) == Some(&b'.');
+            match owners.iter().find(|(name, _)| name == w) {
+                Some((_, table)) if !qualifier && own != Some(table.as_str()) => {
+                    out.push_str(&format!("{table}.{w}"));
+                }
+                _ => out.push_str(w),
+            }
+            i = end;
+        } else {
+            out.push(char::from(bytes[i]));
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Shared member names (Snowflake parity): `def` with a decoy on `s` of
+/// every member [`shared_owners`] lists, of the same name and kind, adding
+/// [`SHARED_DECOY`] (a metric counts `s`'s rows). Every name is then on two
+/// tables, so each member expression that names another table's member names
+/// it with its table ([`qualify_shared`]), as the query does. An expansion
+/// that reads a decoy for its namesake shows in the numbers.
+fn shared_twin(mut def: SemanticViewDefinition) -> SemanticViewDefinition {
+    let owners = shared_owners();
+    let first = def.tables[0].alias.clone();
+    for d in &mut def.dimensions {
+        let own = d.source_table.clone().unwrap_or_else(|| first.clone());
+        d.expr = qualify_shared(&d.expr, &owners, Some(&own));
+    }
+    for f in &mut def.facts {
+        f.expr = qualify_shared(&f.expr, &owners, f.source_table.as_deref());
+    }
+    for m in &mut def.metrics {
+        m.expr = qualify_shared(&m.expr, &owners, m.source_table.as_deref());
+    }
+    let decoy = format!("s.scat + {SHARED_DECOY}");
+    let kind_of = |name: &str| {
+        if build_def().dimensions.iter().any(|d| d.name == name) {
+            0
+        } else if build_def().facts.iter().any(|f| f.name == name) {
+            1
+        } else {
+            2
+        }
+    };
+    for (name, _) in &owners {
+        match kind_of(name) {
+            0 => def.dimensions.push(Dimension {
+                name: name.clone(),
+                expr: decoy.clone(),
+                source_table: Some("s".to_string()),
+                ..Default::default()
+            }),
+            1 => def.facts.push(Fact {
+                name: name.clone(),
+                expr: decoy.clone(),
+                source_table: Some("s".to_string()),
+                ..Default::default()
+            }),
+            _ => def.metrics.push(Metric {
+                name: name.clone(),
+                expr: format!("count(*) + {SHARED_DECOY}"),
+                source_table: Some("s".to_string()),
+                ..Default::default()
+            }),
+        }
+    }
     def
 }
 
@@ -650,21 +773,23 @@ fn arb_case() -> impl Strategy<Value = Case> {
             where_pred,
             inline,
             any::<bool>(),
+            any::<bool>(),
         )
             .prop_filter(
                 "at least one of dimensions/metrics must be selected",
-                |(_, sel_dims, sel_metrics, _, _, _)| {
+                |(_, sel_dims, sel_metrics, _, _, _, _)| {
                     !sel_dims.is_empty() || !sel_metrics.is_empty()
                 },
             )
             .prop_map(
-                |(inst, sel_dims, sel_metrics, where_pred, inline, bare)| Case {
+                |(inst, sel_dims, sel_metrics, where_pred, inline, bare, shared)| Case {
                     inst,
                     sel_dims,
                     sel_metrics,
                     where_pred,
                     inline,
                     bare,
+                    shared,
                 },
             )
     })
@@ -1527,7 +1652,8 @@ proptest! {
         inline in prop::collection::vec(prop::bool::weighted(0.35), TABLES.len()),
         bare in any::<bool>(),
     ) {
-        let case = Case { inst, sel_dims, sel_metrics: vec![], where_pred: None, inline, bare };
+        // PIN: shared names are varied by `star_join_fence_and_aggregation`, which names each member with its table.
+        let case = Case { inst, sel_dims, sel_metrics: vec![], where_pred: None, inline, bare, shared: false };
         prop_assert!(is_role_only(&case));
         let def = def_for(&case);
         let req = QueryRequest {
@@ -1575,7 +1701,8 @@ proptest! {
         inline in prop::collection::vec(prop::bool::weighted(0.35), TABLES.len()),
         bare in any::<bool>(),
     ) {
-        let case = Case { inst, sel_dims, sel_metrics: vec![], where_pred, inline, bare };
+        // PIN: shared names are varied by `star_join_fence_and_aggregation`, which names each member with its table.
+        let case = Case { inst, sel_dims, sel_metrics: vec![], where_pred, inline, bare, shared: false };
         let items = RequestItems::parse(
             &case.sel_dims.iter().map(|&i| item_text(DIMS[i])).collect::<Vec<_>>(),
             &[],
@@ -1635,8 +1762,18 @@ proptest! {
         // TECH-DEBT #76: the items go through the same lowering
         // `semantic_view()` gives them, so an expression item is planned as the
         // member it becomes.
+        // Shared names: each member is named with its table, as a query over
+        // a view whose tables share names must.
+        let owners = shared_owners();
+        let written = |text: String| -> String {
+            if case.shared {
+                qualify_shared(&text, &owners, None)
+            } else {
+                text
+            }
+        };
         let texts = |sel: &[usize], pool: &[&str]| -> Vec<String> {
-            sel.iter().map(|&i| item_text(pool[i])).collect()
+            sel.iter().map(|&i| written(item_text(pool[i]))).collect()
         };
         let items = RequestItems::parse(
             &texts(&case.sel_dims, &DIMS),
@@ -1645,12 +1782,33 @@ proptest! {
             &[],
         )
         .expect("the pool's items parse");
+        let where_clause = case.where_pred.as_ref().map(|p| written(p.to_member_sql()));
         let stored = def_for(&case);
+        // As `semantic_view()` does: a view whose tables share names is
+        // lowered first, and the request with it (`expand::shared_names`).
+        let shared = SharedNames::of(&stored);
+        prop_assert_eq!(shared.is_some(), case.shared);
+        let (stored, items, where_clause) = match &shared {
+            Some(shared) => {
+                let stored = lower_shared_names(&stored)
+                    .unwrap_or_else(|e| panic!("the shared twin lowers: {e}"))
+                    .into_owned();
+                let items = lower_shared_items(shared, &stored, items)
+                    .unwrap_or_else(|e| panic!("every item names its table: {e}"));
+                let where_clause = where_clause.map(|w| {
+                    shared
+                        .lower_query_text(&w)
+                        .unwrap_or_else(|e| panic!("the predicate names its tables: {e}"))
+                });
+                (stored, items, where_clause)
+            }
+            None => (stored, items, where_clause),
+        };
         let lowered = lower_expression_items("star", &stored, items, &Default::default())
             .unwrap_or_else(|e| panic!("the pool's expression items lower: {e:?}"));
         let def = lowered.def.clone().unwrap_or(stored);
         let req = QueryRequest {
-            where_clause: case.where_pred.as_ref().map(Pred::to_member_sql),
+            where_clause,
             dimensions: lowered
                 .items
                 .dimensions
@@ -1686,6 +1844,10 @@ proptest! {
                 Err(e) => {
                     let msg = e.to_string();
                     prop_assert!(
+                        !msg.contains("ambiguous name '"),
+                        "a member named with its table is not ambiguous: {msg}"
+                    );
+                    prop_assert!(
                         msg.contains("ambiguous") || msg.contains("fan trap"),
                         "pcat without a path for every metric rejected, but not as \
                          ambiguous: {msg}"
@@ -1707,18 +1869,21 @@ proptest! {
                 unreachable!()
             }
         };
-        // The expansion names an expression item's column by its member;
-        // name each column as the pool does, as `semantic_view()`'s alias
-        // would.
+        // The expansion names an expression item's column by its member, and
+        // a shared member's by its internal name; name each column as the pool
+        // does, as `semantic_view()`'s alias and display name would.
+        let columns = output_column_names("star", &def, &req)
+            .unwrap_or_else(|e| panic!("an expanded request has columns: {e}"));
         let renamed = lowered
             .items
             .dimensions
             .iter()
             .chain(&lowered.items.metrics)
-            .map(|it| {
-                let member = it.member.trim_matches('"');
-                let name = it.alias.as_deref().unwrap_or(member);
-                format!("\"{member}\" AS {name}")
+            .zip(&columns)
+            .map(|(it, column)| {
+                let shown = shared.as_ref().and_then(|s| s.display(column));
+                let name = it.alias.as_deref().or(shown).unwrap_or(column);
+                format!("\"{column}\" AS {name}")
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -1836,6 +2001,10 @@ fn generator_reaches_both_where_clause_branches() {
     // by `pcat` along a role, and those carrying the parent metric (its own
     // grain).
     let (mut bare_oracled, mut bare_pcat_oracled, mut bare_parent_oracled) = (0usize, 0, 0);
+    // Shared names: oracled overall, with a predicate, with an expression
+    // item, and together with bare member expressions.
+    let (mut shared_oracled, mut shared_pred_oracled, mut shared_expr_oracled) = (0usize, 0, 0);
+    let mut shared_bare_oracled = 0usize;
     let mut pcat_sv_p2_oracled = 0usize;
     let mut using_without_pcat_oracled = 0usize;
     // Phase 6.3b: `qcat`, past the role-played table, refused and oracled, the
@@ -1885,6 +2054,18 @@ fn generator_reaches_both_where_clause_branches() {
         }
         if selects_scat && oracled && both_paths {
             scat_both_paths_oracled += 1;
+        }
+        if case.shared && oracled {
+            shared_oracled += 1;
+            shared_pred_oracled += usize::from(case.where_pred.is_some());
+            shared_expr_oracled += usize::from(
+                case.sel_dims
+                    .iter()
+                    .map(|&i| DIMS[i])
+                    .chain(case.sel_metrics.iter().map(|&i| METS[i]))
+                    .any(|n| EXPRESSION_ITEMS.contains(&n)),
+            );
+            shared_bare_oracled += usize::from(case.bare);
         }
         if case.bare && oracled {
             bare_oracled += 1;
@@ -2083,6 +2264,15 @@ fn generator_reaches_both_where_clause_branches() {
         bare_oracled >= 100 && bare_pcat_oracled >= 10 && bare_parent_oracled >= 30,
         "bare-column cases oracled {bare_oracled}, by pcat {bare_pcat_oracled}, with the \
          parent metric {bare_parent_oracled}"
+    );
+    assert!(
+        shared_oracled >= 100
+            && shared_pred_oracled >= 30
+            && shared_expr_oracled >= 30
+            && shared_bare_oracled >= 30,
+        "shared-name cases oracled {shared_oracled}, with a predicate \
+         {shared_pred_oracled}, with an expression item {shared_expr_oracled}, with \
+         bare member expressions {shared_bare_oracled}"
     );
     assert!(
         pcat_refused > 0 && pcat_oracled > 0,

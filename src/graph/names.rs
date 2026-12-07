@@ -55,6 +55,60 @@ pub fn validate_name_uniqueness(def: &SemanticViewDefinition) -> Result<(), Pars
     Ok(())
 }
 
+/// Validate member names as Snowflake scopes them (fixture `names`): a
+/// table's dimension, metric and fact names are unique on that table, under
+/// the identifier rule resolution uses, while two tables may each hold a
+/// member of one name (Snowflake's 010202 for the former). A view-level
+/// (derived) metric's name is the view's alone: no table's member may have it
+/// (Snowflake's 010272 for a table metric; a dimension or fact is refused too,
+/// as before).
+///
+/// Run on the definition as declared, before
+/// [`crate::expand::lower_shared_names`] gives shared names their internal
+/// names; [`validate_name_uniqueness`] then holds on the lowered definition.
+pub fn validate_member_names(def: &SemanticViewDefinition) -> Result<(), ParseError> {
+    let members = crate::expand::members_with_tables(def);
+    let mut seen: HashMap<(Option<String>, String), (&str, &str)> = HashMap::new();
+    for &(name, table, kind) in &members {
+        let key = (
+            table.map(crate::ident::normalize_ident_part),
+            crate::ident::normalize_ident_part(name),
+        );
+        if let Some((first_kind, first_name)) = seen.get(&key) {
+            let on = table.map_or_else(String::new, |t| format!(" on table '{t}'"));
+            return Err(ParseError::positionless(format!(
+                "duplicate name '{name}': {kind} '{name}' collides with {first_kind} \
+                 '{first_name}'{on} -- a table's dimension, metric, and fact names share one \
+                 namespace and are case-insensitive (quoting does not make a name distinct)"
+            )));
+        }
+        seen.insert(key, (kind, name));
+    }
+    for &(name, table, kind) in &members {
+        if table.is_some() {
+            continue;
+        }
+        let key = crate::ident::normalize_ident_part(name);
+        let clash = members.iter().find(|(other, other_table, _)| {
+            other_table.is_some() && crate::ident::normalize_ident_part(other) == key
+        });
+        if let Some((other, Some(other_table), other_kind)) = clash {
+            let what = if kind == "metric" {
+                "derived metric".to_string()
+            } else {
+                format!("{kind} declared without a table")
+            };
+            return Err(ParseError::positionless(format!(
+                "duplicate name '{name}': {what} '{name}' collides with {other_kind} \
+                 '{other_table}.{other}' -- a name declared without a table may not also \
+                 be a table's member name (case-insensitive; quoting does not make a name \
+                 distinct)"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::validate_name_uniqueness;
@@ -190,6 +244,107 @@ mod tests {
         assert!(
             err.contains("duplicate name"),
             "unquoted `region` and quoted `\"Region\"` share key `region`: {err}"
+        );
+    }
+
+    // --- Per-table names (Snowflake fixture `names`). -----------------------
+
+    use super::validate_member_names;
+    use crate::model::TableRef;
+
+    fn two_tables() -> SemanticViewDefinition {
+        SemanticViewDefinition {
+            tables: ["c", "o"]
+                .iter()
+                .map(|a| TableRef {
+                    alias: (*a).to_string(),
+                    table: (*a).to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn dim(name: &str, table: Option<&str>) -> Dimension {
+        Dimension {
+            name: name.to_string(),
+            expr: name.to_string(),
+            source_table: table.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    fn metric(name: &str, table: Option<&str>) -> Metric {
+        Metric {
+            name: name.to_string(),
+            expr: "COUNT(*)".to_string(),
+            source_table: table.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    /// Fixture C1-C3: one name on two tables, of any kinds, in any case.
+    #[test]
+    fn one_name_on_two_tables_is_accepted() {
+        let mut def = two_tables();
+        def.dimensions = vec![dim("region", Some("c")), dim("REGION", Some("o"))];
+        def.metrics = vec![metric("region_count", Some("c")), metric("cnt", Some("o"))];
+        def.facts = vec![Fact {
+            name: "cnt".to_string(),
+            expr: "1".to_string(),
+            source_table: Some("c".to_string()),
+            ..Default::default()
+        }];
+        validate_member_names(&def).unwrap();
+    }
+
+    /// Fixture C4 (Snowflake's 010202): one table holds one name once,
+    /// across kinds.
+    #[test]
+    fn one_name_twice_on_a_table_is_refused() {
+        let mut def = two_tables();
+        def.dimensions = vec![dim("region", Some("o"))];
+        def.metrics = vec![metric("\"Region\"", Some("o"))];
+        let err = validate_member_names(&def).unwrap_err().message;
+        assert!(
+            err.contains(
+                "duplicate name '\"Region\"': metric '\"Region\"' collides with dimension \
+                 'region' on table 'o'"
+            ),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// A member declared without a table is on the first table, so it
+    /// collides with that table's member of its name and not another's.
+    #[test]
+    fn a_member_without_a_table_is_on_the_first_table() {
+        let mut def = two_tables();
+        def.dimensions = vec![dim("region", None), dim("region", Some("o"))];
+        validate_member_names(&def).unwrap();
+        def.dimensions = vec![dim("region", None), dim("region", Some("c"))];
+        let err = validate_member_names(&def).unwrap_err().message;
+        assert!(err.contains("on table 'c'"), "unexpected error: {err}");
+    }
+
+    /// Fixture C7 (Snowflake's 010272): a derived metric's name is no
+    /// table's member name, whichever table holds it.
+    #[test]
+    fn a_derived_metric_named_like_a_table_member_is_refused() {
+        let mut def = two_tables();
+        def.metrics = vec![metric("cnt", Some("o")), metric("CNT", None)];
+        let err = validate_member_names(&def).unwrap_err().message;
+        assert!(
+            err.contains("derived metric 'CNT' collides with metric 'o.cnt'"),
+            "unexpected error: {err}"
+        );
+        def.metrics = vec![metric("cnt", None)];
+        def.dimensions = vec![dim("cnt", Some("c"))];
+        let err = validate_member_names(&def).unwrap_err().message;
+        assert!(
+            err.contains("derived metric 'cnt' collides with dimension 'c.cnt'"),
+            "unexpected error: {err}"
         );
     }
 }

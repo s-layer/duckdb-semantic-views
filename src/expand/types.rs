@@ -423,6 +423,12 @@ pub enum ExpandError {
     DuplicateDimension { view_name: String, name: String },
     /// A metric name was requested more than once.
     DuplicateMetric { view_name: String, name: String },
+    /// The request names bare a member name that more than one table holds
+    /// (Snowflake's 010242).
+    AmbiguousName {
+        view_name: String,
+        detail: super::shared_names::AmbiguousName,
+    },
     /// A metric aggregates across a one-to-many boundary, risking inflated results.
     FanTrap { detail: Box<FanTrapError> },
     /// Two queried metrics sit at different grains (source tables) and the
@@ -832,6 +838,9 @@ impl fmt::Display for ExpandError {
             }
             Self::DuplicateMetric { view_name, name } => {
                 write!(f, "semantic view '{view_name}': duplicate metric '{name}'")
+            }
+            Self::AmbiguousName { view_name, detail } => {
+                write!(f, "semantic view '{view_name}': ambiguous name {detail}")
             }
             Self::FanTrap { detail } => {
                 let FanTrapError {

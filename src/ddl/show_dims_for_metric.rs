@@ -95,6 +95,28 @@ unsafe fn show_dims_for_metric(
         });
     };
     let def = SemanticViewDefinition::from_json(&view_name, &json)?;
+    // Members of two tables that share a name are read under their
+    // table-scoped internal names (`expand::shared_names`), and the metric is
+    // named with its table; each row shows the declared name.
+    let shared = crate::expand::SharedNames::of(&def);
+    let ambiguous = |e: crate::expand::AmbiguousName| {
+        format!("semantic view '{view_name}': ambiguous name {e}")
+    };
+    let (def, metric_name) = match &shared {
+        Some(names) => (
+            crate::expand::lower_shared_names(&def)
+                .map_err(ambiguous)?
+                .into_owned(),
+            names.stored_name(&metric_name).map_err(ambiguous)?,
+        ),
+        None => (def, metric_name),
+    };
+    let declared = |name: &str| -> String {
+        shared
+            .as_ref()
+            .and_then(|s| s.declared(name))
+            .map_or_else(|| name.to_string(), str::to_string)
+    };
 
     // `ident_matches`, not a bare case fold. The parser embeds the RAW metric
     // name (FF-4) and a metric declared `t."total amount"` is STORED with its
@@ -108,7 +130,7 @@ unsafe fn show_dims_for_metric(
         .iter()
         .find(|m| crate::ident::ident_matches(&m.name, &metric_name))
     else {
-        let available: Vec<String> = def.metrics.iter().map(|m| m.name.clone()).collect();
+        let available: Vec<String> = def.metrics.iter().map(|m| declared(&m.name)).collect();
         return Err(match suggest_closest(&metric_name, &available) {
             Some(suggestion) => format!(
                 "metric '{metric_name}' not found in semantic view '{view_name}'. \
@@ -166,8 +188,8 @@ unsafe fn show_dims_for_metric(
             (
                 vec![
                     table_name,
-                    d.name.clone(),
-                    types.dimension(&d.name, d.output_type.as_ref()),
+                    declared(&d.name),
+                    types.dimension(d.source_table.as_deref(), &d.name, d.output_type.as_ref()),
                     format_json_array(&d.synonyms),
                     d.comment.clone().unwrap_or_default(),
                     format_json_array(&if d.is_filter {
@@ -180,6 +202,7 @@ unsafe fn show_dims_for_metric(
             )
         })
         .collect();
-    rows.sort_by(|a, b| a.0[1].cmp(&b.0[1]));
+    // By name, then table, as Snowflake lists two tables' members of one name.
+    rows.sort_by(|a, b| (&a.0[1], &a.0[0]).cmp(&(&b.0[1], &b.0[0])));
     serialize_varchar_bool_rows(&rows)
 }

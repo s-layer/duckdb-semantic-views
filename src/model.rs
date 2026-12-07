@@ -981,7 +981,7 @@ impl Join {
 /// [`SemanticViewDefinition::required_schema_version`], the lowest format
 /// that reads it, so a view that uses nothing newer stays readable by an
 /// older release after a newer one has opened the database.
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 /// Top-level definition of a semantic view.
 ///
@@ -1167,8 +1167,15 @@ impl SemanticViewDefinition {
     /// table other than the first declared one referenced by two different
     /// tables. An older reader joins the first two on equality, and walks
     /// such a graph along its first-declared path without saying so.
+    ///
+    /// Format 5 (v0.22.0) is needed by members of two tables that share a
+    /// name. An older reader keys members by name alone, so it would read
+    /// whichever member was declared first for either.
     #[must_use]
     pub fn required_schema_version(&self) -> u32 {
+        if crate::expand::SharedNames::of(self).is_some() {
+            return 5;
+        }
         // Phase 8.3: a window fact's reference to another table's dimension
         // is stored the same way, and an older reader would read it as a
         // column.
@@ -3491,10 +3498,42 @@ mod tests {
 
     /// Each release that stores constructs an older reader misreads moves the
     /// newest format: 2 in v0.18.0, 3 for ASOF and range relationships, 4 for
-    /// cross-table dimension references.
+    /// cross-table dimension references, 5 for names two tables share.
     #[test]
-    fn current_schema_version_is_four() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 4);
+    fn current_schema_version_is_five() {
+        assert_eq!(CURRENT_SCHEMA_VERSION, 5);
+    }
+
+    /// Two tables holding a member of one name need format 5: a format-4
+    /// reader would read the first one declared for both.
+    #[test]
+    fn required_schema_version_is_five_with_a_name_two_tables_share() {
+        let yaml = "
+tables:
+  - alias: o
+    table: orders
+    pk_columns: [id]
+  - alias: c
+    table: customers
+    pk_columns: [id]
+joins:
+  - name: oc
+    from_alias: o
+    table: c
+    fk_columns: [cid]
+dimensions:
+  - name: region
+    expr: region
+    source_table: o
+  - name: c_region
+    expr: region
+    source_table: c
+metrics: []
+";
+        let mut def = format_test_def(yaml);
+        assert_eq!(def.required_schema_version(), 1);
+        def.dimensions[1].name = "Region".to_string();
+        assert_eq!(def.required_schema_version(), 5);
     }
 
     /// A dimension written as another table's dimension needs format 4: a

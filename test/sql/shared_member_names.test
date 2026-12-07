@@ -1,0 +1,289 @@
+# Members of different tables that share a name (Snowflake parity; fixture and
+# results in _notes/names/). Snowflake scopes a dimension, fact or metric name
+# to its logical table: two tables may each hold a `region`, a query names one
+# with its table (`o.region`), and a bare `region` is ambiguous (010242). A
+# table's own expressions read a bare name as that table's member. Output
+# columns take the declared name, the later of two the suffix `_2`.
+#
+# The numbers differ by table (orders ship to one region, customers live in
+# another; customers' `amount` is their credit), so a member read from the
+# wrong table shows.
+
+require semantic_views
+
+statement ok
+CREATE TABLE sm_customers (c_id INTEGER PRIMARY KEY, region VARCHAR, credit INTEGER);
+
+statement ok
+INSERT INTO sm_customers VALUES (1, 'EU', 1000), (2, 'US', 2000), (3, 'EU', 4000);
+
+statement ok
+CREATE TABLE sm_orders (o_id INTEGER PRIMARY KEY, c_id INTEGER, region VARCHAR, amount INTEGER);
+
+statement ok
+INSERT INTO sm_orders VALUES (10, 1, 'US', 100), (11, 1, 'EU', 50), (12, 2, 'US', 70);
+
+# Fixture C1-C3: one name on two tables, of every kind.
+statement ok
+CREATE SEMANTIC VIEW sm AS
+  TABLES (o AS sm_orders PRIMARY KEY (o_id), c AS sm_customers PRIMARY KEY (c_id))
+  RELATIONSHIPS (o_to_c AS o (c_id) REFERENCES c)
+  FACTS (o.amount AS amount, c.amount AS credit)
+  DIMENSIONS (o.region AS region, c.region AS region, o.cust_region AS c.region)
+  METRICS (
+    o.cnt AS COUNT(*),
+    c.cnt AS COUNT(*),
+    o.total AS SUM(amount),
+    c.total AS SUM(amount),
+    per_customer AS o.total / c.cnt
+  );
+
+# ========================================
+# A query names a shared member with its table (fixture Q2, Q3).
+# ========================================
+
+query TI rowsort
+SELECT region, cnt FROM semantic_view('sm', dimensions := ['o.region'], metrics := ['o.cnt']);
+----
+EU	1
+US	2
+
+query TI rowsort
+SELECT region, cnt FROM semantic_view('sm', dimensions := ['c.region'], metrics := ['c.cnt']);
+----
+EU	2
+US	1
+
+# Fixture Q4: both in one query, the later column named `region_2`.
+query TTI rowsort
+SELECT region, region_2, cnt FROM semantic_view('sm', dimensions := ['o.region', 'c.region'], metrics := ['o.cnt']);
+----
+EU	EU	1
+US	EU	1
+US	US	1
+
+# Each table's `total` sums its own `amount` fact: orders' amounts, customers'
+# credit (each customer once).
+query TII rowsort
+SELECT region, total, total_2 FROM semantic_view('sm', dimensions := ['c.region'], metrics := ['o.total', 'c.total']);
+----
+EU	150	5000
+US	70	2000
+
+# An alias names a column as it does any other.
+query TT rowsort
+SELECT ship, home FROM semantic_view('sm', dimensions := ['o.region AS ship', 'C.Region AS home']);
+----
+EU	EU
+US	EU
+US	US
+
+# The construct, and an expression item over a qualified shared member.
+query TI rowsort
+SELECT * FROM SEMANTIC_VIEW(sm DIMENSIONS lower(o.region) AS r METRICS o.cnt);
+----
+eu	1
+us	2
+
+# A wildcard takes in the table's own members.
+query TTI rowsort
+SELECT region, cust_region, cnt FROM semantic_view('sm', dimensions := ['o.*'], metrics := ['o.cnt']);
+----
+EU	EU	1
+US	EU	1
+US	US	1
+
+# The predicate names a shared member with its table.
+query TI rowsort
+SELECT region, cnt FROM semantic_view('sm', dimensions := ['o.region'], metrics := ['o.cnt'], where_clause := 'c.region = ''EU''');
+----
+EU	1
+US	1
+
+# A fact named in DIMENSIONS, and an expression over one, read the fact of
+# the table named.
+query II rowsort
+SELECT amount, cnt FROM semantic_view('sm', dimensions := ['o.amount'], metrics := ['o.cnt']);
+----
+100	1
+50	1
+70	1
+
+query II rowsort
+SELECT * FROM SEMANTIC_VIEW(sm DIMENSIONS c.amount + 1 AS c1 METRICS c.cnt);
+----
+1001	1
+2001	1
+4001	1
+
+# An expression over two tables' metrics.
+query I
+SELECT * FROM SEMANTIC_VIEW(sm METRICS o.total + c.cnt AS x);
+----
+223
+
+# The standard SQL form names them with their tables too.
+query TI rowsort
+SELECT o.region, AGG(o.cnt) FROM sm GROUP BY o.region;
+----
+EU	1
+US	2
+
+statement error
+SELECT region, AGG(o.cnt) FROM sm GROUP BY region;
+----
+ambiguous name 'region'
+
+# ========================================
+# Each table's expressions read their own member (fixture R4, M1).
+# ========================================
+
+query TI rowsort
+SELECT cust_region, cnt FROM semantic_view('sm', dimensions := ['o.cust_region'], metrics := ['o.cnt']);
+----
+EU	2
+US	1
+
+# EU: (100 + 50) / 2 customers; US: 70 / 1.
+query TI rowsort
+SELECT region, per_customer::INTEGER FROM semantic_view('sm', dimensions := ['c.region'], metrics := ['per_customer']);
+----
+EU	75
+US	70
+
+# ========================================
+# A bare shared name is ambiguous (fixture Q1, Q5-Q9).
+# ========================================
+
+statement error
+SELECT * FROM semantic_view('sm', dimensions := ['region'], metrics := ['o.cnt']);
+----
+ambiguous name 'region', which is a member of more than one table (c and o); name it with its table: c.region or o.region
+
+statement error
+SELECT * FROM semantic_view('sm', dimensions := ['o.region'], metrics := ['cnt']);
+----
+ambiguous name 'cnt'
+
+statement error
+SELECT * FROM semantic_view('sm', dimensions := ['region']);
+----
+ambiguous name 'region'
+
+statement error
+SELECT * FROM semantic_view('sm', dimensions := ['o.region'], metrics := ['o.cnt'], where_clause := 'region = ''EU''');
+----
+ambiguous name 'region'
+
+statement error
+SELECT * FROM SEMANTIC_VIEW(sm DIMENSIONS lower(region) AS r METRICS o.cnt);
+----
+ambiguous name 'region'
+
+# ========================================
+# Metadata shows each member under its own table, as declared.
+# ========================================
+
+query TTT rowsort
+SELECT table_name, name, data_type FROM (SHOW SEMANTIC DIMENSIONS IN sm);
+----
+c	region	VARCHAR
+o	cust_region	VARCHAR
+o	region	VARCHAR
+
+query TTT rowsort
+SELECT table_name, name, data_type FROM (SHOW SEMANTIC METRICS IN sm);
+----
+(empty)	per_customer	DOUBLE
+c	cnt	BIGINT
+c	total	HUGEINT
+o	cnt	BIGINT
+o	total	HUGEINT
+
+# SHOW ... FOR METRIC names the metric with its table, and lists the
+# dimensions under their tables, by name then table.
+query TTT
+SELECT table_name, name, data_type FROM (SHOW SEMANTIC DIMENSIONS IN sm FOR METRIC o.cnt);
+----
+o	cust_region	VARCHAR
+c	region	VARCHAR
+o	region	VARCHAR
+
+statement error
+SHOW SEMANTIC DIMENSIONS IN sm FOR METRIC cnt;
+----
+ambiguous name 'cnt'
+
+# A view whose tables share a name is stored in format 5, which 0.21.0
+# (format 4) refuses by name instead of reading the first member of a name.
+query I
+SELECT CAST(json_extract(definition, '$.schema_version') AS INTEGER)
+FROM semantic_layer._definitions WHERE name = 'sm';
+----
+5
+
+query I
+SELECT GET_DDL('SEMANTIC_VIEW', 'sm') LIKE '%o.region AS region,%c.region AS region%';
+----
+true
+
+# A table's own column of a shared name stays its column in the table's
+# dimensions (a window one too) and metrics, as without a shared name.
+statement ok
+CREATE SEMANTIC VIEW sm_own AS
+  TABLES (o AS sm_orders PRIMARY KEY (o_id), c AS sm_customers PRIMARY KEY (c_id))
+  RELATIONSHIPS (o_to_c AS o (c_id) REFERENCES c)
+  DIMENSIONS (
+    o.region AS lower(region),
+    c.region AS c.region,
+    o.ship_count AS COUNT(*) OVER (PARTITION BY o.region)
+  )
+  METRICS (o.ship_regions AS COUNT(DISTINCT region), c.cnt AS COUNT(*));
+
+query TII rowsort
+SELECT region, ship_count, ship_regions FROM semantic_view('sm_own', dimensions := ['o.region', 'o.ship_count'], metrics := ['o.ship_regions']);
+----
+eu	1	1
+us	2	1
+
+statement ok
+DROP SEMANTIC VIEW sm_own;
+
+# ========================================
+# CREATE refusals.
+# ========================================
+
+# Fixture C4 (010202): one table holds a name once, across kinds.
+statement error
+CREATE SEMANTIC VIEW sm_bad AS
+  TABLES (o AS sm_orders PRIMARY KEY (o_id))
+  DIMENSIONS (o.region AS region)
+  METRICS (o.REGION AS COUNT(*));
+----
+duplicate name 'REGION': metric 'REGION' collides with dimension 'region' on table 'o'
+
+# Fixture C7 (010272): a derived metric's name is no table member's name.
+statement error
+CREATE SEMANTIC VIEW sm_bad AS
+  TABLES (o AS sm_orders PRIMARY KEY (o_id), c AS sm_customers PRIMARY KEY (c_id))
+  RELATIONSHIPS (o_to_c AS o (c_id) REFERENCES c)
+  METRICS (o.cnt AS COUNT(*), c.cnt AS COUNT(*), cnt AS o.cnt + c.cnt);
+----
+duplicate name 'cnt': derived metric 'cnt' collides with metric
+
+# Fixture M2 (000904): a derived metric names a shared name with its table.
+statement error
+CREATE SEMANTIC VIEW sm_bad AS
+  TABLES (o AS sm_orders PRIMARY KEY (o_id), c AS sm_customers PRIMARY KEY (c_id))
+  RELATIONSHIPS (o_to_c AS o (c_id) REFERENCES c)
+  METRICS (o.cnt AS COUNT(*), c.cnt AS COUNT(*), both_counts AS cnt * 2);
+----
+derived metric 'both_counts' names 'cnt', which is a member of more than one table (c and o); name it with its table: c.cnt or o.cnt
+
+query I
+SELECT count(*) FROM list_semantic_views() WHERE name = 'sm_bad';
+----
+0
+
+statement ok
+DROP SEMANTIC VIEW sm;

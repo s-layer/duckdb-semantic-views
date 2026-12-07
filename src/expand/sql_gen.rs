@@ -1169,6 +1169,27 @@ fn render_facts_across(
     }
 }
 
+/// `def` and `req` with members of different tables that share a name
+/// lowered to their internal names ([`super::shared_names`]).
+type LoweredQuery<'d, 'r> = (
+    std::borrow::Cow<'d, SemanticViewDefinition>,
+    std::borrow::Cow<'r, QueryRequest>,
+);
+
+fn lower_for_query<'d, 'r>(
+    view_name: &str,
+    def: &'d SemanticViewDefinition,
+    req: &'r QueryRequest,
+) -> Result<LoweredQuery<'d, 'r>, ExpandError> {
+    let ambiguous = |detail| ExpandError::AmbiguousName {
+        view_name: view_name.to_string(),
+        detail,
+    };
+    let req = super::shared_names::lower_request(def, req).map_err(ambiguous)?;
+    let def = super::shared_names::lower_shared_names(def).map_err(ambiguous)?;
+    Ok((def, req))
+}
+
 /// The name of each column [`expand`] returns for `req`, in its order: the
 /// requested dimensions, then metrics, then facts, each named after its stored
 /// name with the quotes taken off (`"Order Date"` is the column `Order Date`).
@@ -1182,6 +1203,8 @@ pub fn output_column_names(
     def: &SemanticViewDefinition,
     req: &QueryRequest,
 ) -> Result<Vec<String>, ExpandError> {
+    let lowered = lower_for_query(view_name, def, req)?;
+    let (def, req) = (&*lowered.0, &*lowered.1);
     let unquoted = |stored: &str| match crate::ident::parse_qualified_identifier(stored) {
         Ok(mut parts) if parts.len() == 1 => parts.pop().unwrap_or_default(),
         _ => stored.to_string(),
@@ -1225,6 +1248,12 @@ pub fn expand(
     // Phase 8.5: an LOD expression a query writes (an ad-hoc aggregate of an
     // LOD fact) meets the rules a declared one does, and no LOD expression
     // is read across a many-to-many relationship (Snowflake's 010959).
+    // Members of different tables that share a name take table-scoped
+    // internal names first, so every later step sees one name per member
+    // (`shared_names`). A no-op for a view with no shared name, and for one
+    // the query path lowered already.
+    let lowered = lower_for_query(view_name, def, req)?;
+    let (def, req) = (&*lowered.0, &*lowered.1);
     if crate::graph::lod::has_lod(def) {
         super::lod::check_lod_paths(view_name, def, req)?;
     }

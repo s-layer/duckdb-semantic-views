@@ -856,6 +856,28 @@ Declares named grouping expressions available for queries.
 
 ``customer.d_customer_region`` is the name of the customer's region, and ``orders.d_order_region`` the region of the order's customer. A reference can sit inside an expression, and it can name a dimension that is itself a reference. The value is always read along the referencing dimension's own path: when orders reach regions through their customer and through their store, ``customer.d_customer_region`` is the customer's region in every query, also for a metric whose ``USING`` takes the store path. A query that would also need the store path's region, through a dimension on ``region`` itself, is refused, since one join to the table cannot follow both. ``DESCRIBE``, ``GET_DDL`` and the YAML export show the reference as written. ``CREATE`` refuses a reference to a dimension of a table that references the dimension's own table, such as a child table, since that dimension has no single value per row (Snowflake's 010214). It also refuses a reference to a table reached more than one way, such as a role-played table (Snowflake's 010227), and references that form a cycle. A view with such a dimension is stored in format 4: 0.19.0 and 0.18.0 refuse to read it, while 0.17.0 and older open it without checking, so don't open such a database with them. Unlike Snowflake, where the form is DDL-only, the YAML format accepts it too.
 
+.. _ref-create-member-names:
+
+**Member names.** A table's dimensions, facts and metrics share one namespace: two of its members may not have one name, of one kind or of two, compared the way DuckDB compares identifiers (``region``, ``REGION`` and ``"Region"`` are one name). Members of different tables may, as in Snowflake:
+
+.. code-block:: sql
+
+   DIMENSIONS (
+       o.region AS o.region,    -- the region an order ships to
+       c.region AS c.region     -- the region a customer lives in
+   )
+   METRICS (
+       o.order_count AS COUNT(*),
+       c.order_count AS COUNT(o.o_id),
+       per_customer  AS o.order_count / c.order_count
+   )
+
+A table's own expressions read a bare name as that table's member, so ``SUM(amount)`` on ``o`` reads ``o``'s fact ``amount`` when another table also has one, and a metric reads its table's metric. A dimension's name in the table's own expressions still reads the table's column of that name, as it does when no other table has the name. Anywhere else, the name is written with its table: a derived metric or a materialization that names a shared name bare is refused (Snowflake's 000904), as is a query (see :ref:`ref-sv-name-resolution`). A derived metric's name may be no table member's name. ``SHOW``, ``DESCRIBE`` and ``GET_DDL`` list each member under its own table, as declared. A view where two tables share a name is stored in format 5: 0.18.0 to 0.21.0 refuse to read it, while 0.17.0 and older open it without checking, so don't open such a database with them.
+
+.. versionchanged:: 0.22.0
+
+   Before, every dimension, fact and metric name was unique in the view.
+
 .. _ref-create-window-members:
 
 **Window functions in facts and dimensions.** As in Snowflake, a fact or a dimension can hold a window function. Its value is computed over every row of its table, before the query's ``WHERE``:
@@ -1277,7 +1299,7 @@ This extension's export reads back as the view it came from, in both versions. T
 
 ``CREATE`` refuses a document a view cannot hold, with the reason. The common ones:
 
-- One name for two members. Ossie scopes a field's name to its dataset, and dbt Core names fields that way (``ordered_at`` on two datasets), while a view's dimensions, facts and metrics share one namespace.
+- One name for two members of one dataset, such as a field and a dataset metric. A name on two datasets is fine: each is its table's member.
 - A relationship with no columns, as Snowflake writes a range relationship.
 - An expression in no dialect DuckDB reads, such as ``MDX`` only.
 - A model metric that aggregates more than one dataset's columns, or columns it doesn't qualify with a dataset (a derived metric cannot aggregate).

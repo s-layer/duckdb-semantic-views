@@ -96,13 +96,13 @@ The source tables keep Snowflake's names (``S_LAYER.SV_OSSIE_FIXTURE.OX_ORDERS``
 Import dbt Core's document
 ==========================
 
-dbt Core 1.12 writes ``target/osi_document.json``. It names fields within their dataset, so an entity or time field often appears in two datasets (``ordered_at`` on ``orders`` and ``order_items``). A view's dimensions, facts and metrics share one namespace, so ``CREATE`` refuses such a document:
+dbt Core 1.12 writes ``target/osi_document.json``. It names fields within their dataset, so an entity or time field often appears in two datasets (``ordered_at`` on ``orders`` and ``order_items``). Each becomes its table's member, as two tables may each hold a member of one name, and a query names it with its table (``dimensions := ['orders.ordered_at']``); a bare ``ordered_at`` is ambiguous (see :ref:`ref-err-ambiguous-name`).
 
-.. code-block:: text
+.. versionchanged:: 0.22.0
 
-   duplicate name 'ordered_at': dimension 'ordered_at' collides with dimension 'ordered_at'
+   Such a document was refused, since every member name in a view had to be unique.
 
-Rename one of each pair in the document before importing it. dbt's metrics are model metrics: one that aggregates one dataset's qualified columns (``SUM(orders.amount)``) becomes that table's metric, while one that reads unqualified columns or two datasets is refused, since a derived metric cannot aggregate. Qualify the columns, or split the metric into table metrics and a derived metric over them.
+dbt's metrics are model metrics: one that aggregates one dataset's qualified columns (``SUM(orders.amount)``) becomes that table's metric, while one that reads unqualified columns or two datasets is refused, since a derived metric cannot aggregate. Qualify the columns, or split the metric into table metrics and a derived metric over them.
 
 
 See also

@@ -151,7 +151,7 @@ fn collect_entities(
                 build(
                     &d.name,
                     d.source_table.as_ref(),
-                    types.dimension(&d.name, d.output_type.as_ref()),
+                    types.dimension(d.source_table.as_deref(), &d.name, d.output_type.as_ref()),
                     &d.synonyms,
                     d.comment.as_ref(),
                     Some(d.is_filter),
@@ -165,7 +165,7 @@ fn collect_entities(
                 build(
                     &m.name,
                     m.source_table.as_ref(),
-                    types.metric(&m.name, m.output_type.as_ref()),
+                    types.metric(m.source_table.as_deref(), &m.name, m.output_type.as_ref()),
                     &m.synonyms,
                     m.comment.as_ref(),
                     None,
@@ -179,7 +179,7 @@ fn collect_entities(
                 build(
                     &f.name,
                     f.source_table.as_ref(),
-                    types.fact(&f.name, f.output_type.as_ref()),
+                    types.fact(f.source_table.as_deref(), &f.name, f.output_type.as_ref()),
                     &f.synonyms,
                     f.comment.as_ref(),
                     Some(f.is_filter),

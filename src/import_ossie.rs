@@ -1131,14 +1131,51 @@ mod tests {
 
     // --- dbt Core's document ------------------------------------------------
 
+    /// dbt scopes field names to their dataset (`ordered_at` and `order` in
+    /// both order_items and orders), as Snowflake scopes member names to
+    /// their table, so each dataset's field is its table's member.
+    ///
+    /// Two metrics are left out, as each imports as a derived metric holding
+    /// an aggregate, which CREATE refuses
+    /// (`dbt_document_metric_over_unqualified_columns_is_refused`):
+    /// `paid_revenue`, which dbt writes over unqualified columns
+    /// (`SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)`) that no
+    /// dataset claims, and `revenue_per_item`, which aggregates two datasets.
     #[test]
-    fn dbt_document_with_dataset_scoped_names_is_refused() {
-        // dbt scopes field names to their dataset (`ordered_at` in both
-        // order_items and orders); a view's member names are one namespace.
+    fn dbt_document_with_dataset_scoped_names_is_accepted() {
+        let mut doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/data/ossie/dbt-core-1.12-osi_document.json"
+        ))
+        .unwrap();
+        let model = &mut doc["semantic_model"][0];
+        model["metrics"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|m| m["name"] != "paid_revenue" && m["name"] != "revenue_per_item");
+        let mut def = import_ok(&doc.to_string());
+        crate::graph::check_for_create(&mut def).unwrap_or_else(|e| panic!("{}", e.message));
+        let tables_of = |name: &str| {
+            let mut tables: Vec<_> = def
+                .dimensions
+                .iter()
+                .filter(|d| d.name == name)
+                .map(|d| d.source_table.clone().unwrap_or_default())
+                .collect();
+            tables.sort();
+            tables
+        };
+        assert_eq!(tables_of("ordered_at"), vec!["order_items", "orders"]);
+    }
+
+    #[test]
+    fn dbt_document_metric_over_unqualified_columns_is_refused() {
         let e = create_err(include_str!(
             "../tests/data/ossie/dbt-core-1.12-osi_document.json"
         ));
-        assert!(e.contains("duplicate name 'ordered_at'"), "{e}");
+        assert!(
+            e.contains("derived metric 'paid_revenue' must not contain aggregate function"),
+            "{e}"
+        );
     }
 
     // --- placing another tool's model metrics ---------------------------------

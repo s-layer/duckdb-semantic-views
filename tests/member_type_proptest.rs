@@ -448,9 +448,9 @@ fn broken_by_drop(case: &Case) -> Vec<String> {
 
 fn reported(types: &MemberTypes, name: &str) -> String {
     match name.as_bytes()[0] {
-        b'd' => types.dimension(name, None),
-        b'f' => types.fact(name, None),
-        _ => types.metric(name, None),
+        b'd' => types.dimension(None, name, None),
+        b'f' => types.fact(None, name, None),
+        _ => types.metric(None, name, None),
     }
 }
 
