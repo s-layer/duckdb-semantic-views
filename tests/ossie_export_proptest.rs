@@ -540,13 +540,14 @@ fn check_lossless(
         };
         lives.push((key(name), at));
     }
+    let fields = lives.len();
     for m in &def.metrics {
         lives.push((key(&m.name), m.source_table.as_deref().and_then(table_of)));
     }
     // 0.3.0: a dataset metric resolves within its dataset, so one reading
-    // another table (by alias, or through a member placed elsewhere) is a
-    // model metric.
-    let reads_other = |expr: &str, own: usize| {
+    // another table (by alias, or through a member placed elsewhere, such as
+    // a metric that moved) is a model metric. Moves until none does.
+    let reads_other = |lives: &[(String, Option<usize>)], expr: &str, own: usize| {
         references(expr).iter().any(|parts| {
             let first = parts[0].to_ascii_lowercase();
             if parts.len() == 1 {
@@ -559,14 +560,33 @@ fn check_lossless(
             }
         })
     };
-    for m in &def.metrics {
+    loop {
+        let moves: Vec<usize> = def
+            .metrics
+            .iter()
+            .enumerate()
+            .filter(|(k, m)| {
+                lives[fields + k]
+                    .1
+                    .is_some_and(|own| reads_other(&lives, &m.expr, own))
+            })
+            .map(|(k, _)| k)
+            .collect();
+        if moves.is_empty() {
+            break;
+        }
+        for k in moves {
+            lives[fields + k].1 = None;
+        }
+    }
+    for (k, m) in def.metrics.iter().enumerate() {
         let mut want = expected_ext(m, METRIC_CORE);
         let own = m
             .source_table
             .as_deref()
             .map(|a| table_of(a).expect("generated metrics name declared tables"));
         let node = match (version, own) {
-            (OssieVersion::V0_3_0, Some(i)) if !reads_other(&m.expr, i) => {
+            (OssieVersion::V0_3_0, Some(i)) if lives[fields + k].1.is_some() => {
                 let d = &datasets[i];
                 dataset_metric_count[i] += 1;
                 let found = named(&d["metrics"], &bare(&m.name));
@@ -1060,6 +1080,10 @@ fn arb_def() -> impl Strategy<Value = SemanticViewDefinition> {
                 def.metrics.push(Metric {
                     expr: if window {
                         format!("AVG(met0) OVER (PARTITION BY EXCLUDING {first_dim})")
+                    } else if source_table.is_some() && i % 3 == 2 {
+                        // Reads the previous metric, which may itself have
+                        // moved to the model (a chain of moves).
+                        format!("met{} * 2", i - 1)
                     } else if let Some(source) = source_table.as_deref().filter(|_| i % 2 == 1) {
                         // Reads its own table only.
                         format!("SUM({source}.amount)")

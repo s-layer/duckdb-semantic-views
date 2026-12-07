@@ -324,13 +324,23 @@ fn build(name: &str, def: &SemanticViewDefinition) -> Result<Model, String> {
         )?;
     }
 
-    let placed = member_datasets(&tables, &def);
+    // Each metric's table, then where it lands. A dataset metric must
+    // resolve within its dataset (0.3.0), so one that reads another table, or
+    // a metric that moved to the model, moves to the model too, naming its
+    // dataset ([`metric_datasets`]).
+    let declared = def
+        .metrics
+        .iter()
+        .map(|m| {
+            m.source_table
+                .as_deref()
+                .map(|a| dataset_of(&m.name, a))
+                .transpose()
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let lands = metric_datasets(&tables, &def, &declared);
     let mut view_metrics = Vec::new();
-    for m in &def.metrics {
-        let index = match &m.source_table {
-            Some(alias) => Some(dataset_of(&m.name, alias)?),
-            None => None,
-        };
+    for ((m, index), at) in def.metrics.iter().zip(declared).zip(lands) {
         let metric = OMetric {
             name: bare(&m.name),
             expr: m.expr.clone(),
@@ -340,13 +350,9 @@ fn build(name: &str, def: &SemanticViewDefinition) -> Result<Model, String> {
             synonyms: m.synonyms.clone(),
             ext: leftover(m, MEMBER_CORE)?,
         };
-        // A dataset metric must resolve within its dataset (0.3.0); one that
-        // reads another table is a model metric naming its dataset.
-        match index {
-            Some(i) if !reads_other_dataset(&m.expr, i, &tables, &placed) => {
-                datasets[i].metrics.push(metric);
-            }
-            _ => view_metrics.push(metric),
+        match at {
+            Some(i) => datasets[i].metrics.push(metric),
+            None => view_metrics.push(metric),
         }
     }
 
@@ -402,13 +408,38 @@ fn view_extension(
     Ok(ext)
 }
 
+/// Where each metric lands: its table's dataset (`declared`), or `None` for
+/// the model. Moves out every metric that reads another dataset, repeating
+/// until none moves; a metric only ever moves out, so this ends.
+fn metric_datasets(
+    tables: &Tables<'_>,
+    def: &SemanticViewDefinition,
+    declared: &[Option<usize>],
+) -> Vec<Option<usize>> {
+    let mut lands = declared.to_vec();
+    loop {
+        let placed = member_datasets(tables, def, &lands);
+        let mut moved = false;
+        for (m, at) in def.metrics.iter().zip(lands.iter_mut()) {
+            if at.is_some_and(|i| reads_other_dataset(&m.expr, i, tables, &placed)) {
+                *at = None;
+                moved = true;
+            }
+        }
+        if !moved {
+            return lands;
+        }
+    }
+}
+
 /// Where each member lives, by name key: `Some(dataset)`, or `None` for a
-/// member on no dataset (an LOD member or a view-level metric). A dimension
-/// or fact with no table that is not LOD is the base table's, as
-/// [`place_field`] places it.
+/// member on no dataset (an LOD member, or a metric at model level). A
+/// dimension or fact with no table that is not LOD is the base table's, as
+/// [`place_field`] places it; metrics are where `metrics_at` puts them.
 fn member_datasets(
     tables: &Tables<'_>,
     def: &SemanticViewDefinition,
+    metrics_at: &[Option<usize>],
 ) -> HashMap<String, Vec<Option<usize>>> {
     let mut placed: HashMap<String, Vec<Option<usize>>> = HashMap::new();
     // `on_base`: a member with no table is the base table's (a non-LOD
@@ -437,8 +468,11 @@ fn member_datasets(
             !crate::graph::lod::is_lod_fact(f),
         );
     }
-    for m in &def.metrics {
-        add(&m.name, m.source_table.as_deref(), false);
+    for (m, at) in def.metrics.iter().zip(metrics_at) {
+        placed
+            .entry(crate::ident::normalize_ident_part(&m.name))
+            .or_default()
+            .push(*at);
     }
     placed
 }
@@ -1616,5 +1650,37 @@ relationships:
             .unwrap();
         assert!(reads_column(expr, "o", "ä"), "{expr}");
         assert!(!reads_column(expr, "o", "Ä"), "{expr}");
+    }
+    /// Placement is transitive: a metric reading a sibling that moved to the
+    /// model reads another dataset too, however long the chain.
+    #[test]
+    fn metric_reading_a_moved_metric_is_model_level() {
+        let mut def = orders_view();
+        for (name, expr) in [
+            ("z", "y + 1"),
+            ("x", "SUM(o.amount * c.rate)"),
+            ("y", "x * 2"),
+            ("w", "revenue * 2"),
+        ] {
+            def.metrics.push(Metric {
+                name: name.into(),
+                expr: expr.into(),
+                source_table: Some("o".into()),
+                ..Default::default()
+            });
+        }
+        let yaml = render_ossie_export("sales", &def, OssieVersion::V0_3_0).unwrap();
+        let doc: Value = yaml_serde::from_str(&yaml).unwrap();
+        let names = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|m| m["name"].as_str().unwrap().to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(names(&doc["datasets"][0]["metrics"]), ["revenue", "w"]);
+        assert_eq!(names(&doc["metrics"]), ["z", "x", "y"]);
     }
 }
