@@ -280,12 +280,18 @@ fn rewrite_ddl_keyword_body(
 /// Thin adapter over the shared UTF-8-correct extractor (ST-4 consolidation;
 /// originally fixed here as Phase 65.1 WR-04) mapping errors to this call
 /// site's FILE-path message wording.
-pub(crate) fn extract_single_quoted(input: &str) -> Result<(String, usize), ParseError> {
+/// `format` is the FILE form's document format, whose clause the error names.
+pub(crate) fn extract_single_quoted(
+    input: &str,
+    format: DocFormat,
+) -> Result<(String, usize), ParseError> {
     extract_single_quoted_prefix(input).map_err(|e| ParseError {
         message: match e {
-            SingleQuoteError::NotQuoted => "Expected single-quoted file path after FILE keyword. \
-                 Use: FROM YAML FILE '/path/to/file.yaml'"
-                .to_string(),
+            SingleQuoteError::NotQuoted => format!(
+                "Expected single-quoted file path after FILE keyword. \
+                 Use: {} FILE '/path/to/file.yaml'",
+                format.clause()
+            ),
             SingleQuoteError::Unterminated => {
                 "Unterminated file path string (missing closing single quote)".to_string()
             }
@@ -319,7 +325,7 @@ fn rewrite_ddl_file_body(
     view_comment: Option<String>,
     format: DocFormat,
 ) -> Result<RewriteAction, ParseError> {
-    let (file_path, consumed) = extract_single_quoted(file_text)?;
+    let (file_path, consumed) = extract_single_quoted(file_text, format)?;
 
     let trailing = file_text[consumed..].trim();
     if !trailing.is_empty() {

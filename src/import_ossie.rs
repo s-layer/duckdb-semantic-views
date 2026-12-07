@@ -257,6 +257,16 @@ impl Tables<'_> {
     }
 }
 
+/// An extension entry's `data`: a JSON string read as JSON, or a mapping as
+/// it is.
+fn json_data(entry: &Node) -> Option<Value> {
+    match entry.get("data") {
+        Some(Value::String(s)) => serde_json::from_str(s).ok(),
+        Some(v @ Value::Object(_)) => Some(v.clone()),
+        _ => None,
+    }
+}
+
 impl Reader {
     /// This extension's entry on `node`, if it has one.
     fn ours(&self, node: &Node, owner: &str) -> Result<Node, String> {
@@ -267,12 +277,9 @@ impl Reader {
                     if e.get("vendor_name").and_then(Value::as_str) != Some("COMMON") {
                         continue;
                     }
-                    // Another tool's COMMON data need not be JSON at all.
-                    let Some(Value::Object(mut data)) = e
-                        .get("data")
-                        .and_then(Value::as_str)
-                        .and_then(|d| serde_json::from_str(d).ok())
-                    else {
+                    // We write a JSON string, which a YAML tool may rewrite
+                    // as a mapping; another tool's data need not be JSON.
+                    let Some(Value::Object(mut data)) = json_data(e) else {
                         continue;
                     };
                     if let Some(v) = data.remove(OSSIE_011_EXTENSION_KEY) {
@@ -316,12 +323,7 @@ impl Reader {
             if e.get("vendor_name").and_then(Value::as_str) != Some("SNOWFLAKE") {
                 continue;
             }
-            let data = match e.get("data") {
-                Some(Value::String(s)) => serde_json::from_str(s).ok(),
-                Some(v @ Value::Object(_)) => Some(v.clone()),
-                _ => None,
-            };
-            if let Some(Value::Object(m)) = data {
+            if let Some(Value::Object(m)) = json_data(e) {
                 out.extend(m);
             }
         }
@@ -476,7 +478,7 @@ impl Reader {
             .map(|r| self.relationship(r, &tables).map(Value::Object))
             .collect::<Result<Vec<_>, String>>()?;
 
-        if let Some(desc) = text(m, "description", "the model")? {
+        if let Some(desc) = text(m, "description", "the model")?.filter(|c| !c.is_empty()) {
             view.insert("comment".into(), Value::String(desc.to_string()));
         }
         let mut instructions = match view.remove("module_custom_instructions") {
@@ -556,7 +558,11 @@ impl Reader {
             uniques.push(Value::Array(cols.into_iter().map(Value::String).collect()));
         }
         out.insert("unique_constraints".into(), Value::Array(uniques));
-        set_text(&mut out, "comment", text(d, "description", &owner)?);
+        set_text(
+            &mut out,
+            "comment",
+            text(d, "description", &owner)?.filter(|c| !c.is_empty()),
+        );
         set_list(
             &mut out,
             "synonyms",
@@ -914,37 +920,48 @@ fn metric_keys(metrics: &[Value]) -> Vec<String> {
 
 /// The one dataset whose columns (or facts and dimensions) an aggregate
 /// model metric reads, if there is exactly one: `SUM(orders.amount)` is
-/// `orders`'s. A qualified name that is a metric (`o.revenue`) is not read
-/// from a table, and an LOD metric is on no table.
+/// `orders`'s. An LOD metric is on no table.
+///
+/// A qualified name may also be a metric (`o.revenue`), which is read from no
+/// table. Names are not resolved here, so a reference counts as a metric only
+/// when that settles the table: if every qualified reference names one
+/// dataset, that is the table, even where a name is also a metric's
+/// (`cost: SUM(orders.cost)`). Otherwise the references that name a metric
+/// are set aside, and the rest must name one.
 fn aggregated_table(expr: &str, tables: &Tables<'_>, metrics: &[String]) -> Option<usize> {
     if crate::graph::contains_aggregate_function(expr).is_none()
         || !crate::expr_tokens::lod_clauses(expr).is_empty()
     {
         return None;
     }
-    let mut on = std::collections::BTreeSet::new();
+    let mut every = std::collections::BTreeSet::new();
+    let mut columns = std::collections::BTreeSet::new();
     for r in crate::expr_tokens::scan_references(expr) {
         let ends = r.part_ends();
         if ends.len() != 2 {
-            continue;
-        }
-        let member = crate::ident::normalize_ident_part(&r.raw[ends[0] + 1..]);
-        if metrics.contains(&member) {
             continue;
         }
         let qualifier = crate::ident::parse_qualified_identifier_with_quoting(&r.raw[..ends[0]])
             .ok()
             .and_then(|p| p.into_iter().next())
             .map(|(q, _)| q);
-        if let Some(i) = qualifier.and_then(|q| tables.index.get(&key(&q)).copied()) {
-            on.insert(i);
+        let Some(i) = qualifier.and_then(|q| tables.index.get(&key(&q)).copied()) else {
+            continue;
+        };
+        every.insert(i);
+        let member = crate::ident::normalize_ident_part(&r.raw[ends[0] + 1..]);
+        if !metrics.contains(&member) {
+            columns.insert(i);
         }
     }
-    if on.len() == 1 {
-        on.into_iter().next()
-    } else {
-        None
-    }
+    let one = |s: std::collections::BTreeSet<usize>| {
+        if s.len() == 1 {
+            s.into_iter().next()
+        } else {
+            None
+        }
+    };
+    one(every).or_else(|| one(columns))
 }
 
 #[cfg(test)]
@@ -1162,6 +1179,70 @@ mod tests {
         );
         let e = create_err(&text);
         assert!(e.contains("mixed"), "{e}");
+    }
+
+    #[test]
+    fn model_metric_named_like_its_column_is_that_tables() {
+        // `cost` aggregates the column `orders.cost`: a metric's own name, or
+        // another metric's, is still a column when it is qualified inside an
+        // aggregate on one dataset.
+        let text = doc_011(
+            &two_datasets(),
+            REL,
+            &format!(
+                "[{{name: cost, expression: {}}}, {{name: avg_cost, expression: {}}}]",
+                ansi("SUM(orders.cost)"),
+                ansi("AVG(orders.cost)"),
+            ),
+        );
+        let mut def = import_ok(&text);
+        for n in ["cost", "avg_cost"] {
+            let m = def.metrics.iter().find(|m| m.name == n).unwrap();
+            assert_eq!(m.source_table.as_deref(), Some("orders"), "{n}");
+        }
+        crate::graph::check_for_create(&mut def).unwrap_or_else(|e| panic!("{}", e.message));
+    }
+
+    #[test]
+    fn empty_model_and_dataset_descriptions_are_no_comment() {
+        let text = doc_011(
+            &two_datasets().replacen(
+                "primary_key: [id],",
+                "primary_key: [id], description: '',",
+                1,
+            ),
+            "[]",
+            "[]",
+        )
+        .replace("    datasets:", "    description: ''\n    datasets:");
+        let def = import_ok(&text);
+        assert_eq!(def.comment, None);
+        assert_eq!(def.tables[0].comment, None);
+    }
+
+    #[test]
+    fn common_entry_with_mapping_data_is_ours_too() {
+        // A YAML tool may rewrite our JSON-string data as a mapping.
+        for data in [
+            format!("'{{\"{OSSIE_011_EXTENSION_KEY}\":{{\"source_table\":\"orders\"}}}}'"),
+            format!("{{{OSSIE_011_EXTENSION_KEY}: {{source_table: orders}}}}"),
+        ] {
+            let text = doc_011(
+                &two_datasets(),
+                REL,
+                &format!(
+                    "[{{name: n, expression: {}, custom_extensions: \
+                     [{{vendor_name: COMMON, data: {data}}}]}}]",
+                    ansi("COUNT(*)"),
+                ),
+            );
+            let def = import_ok(&text);
+            assert_eq!(
+                def.metrics[0].source_table.as_deref(),
+                Some("orders"),
+                "{data}"
+            );
+        }
     }
 
     #[test]

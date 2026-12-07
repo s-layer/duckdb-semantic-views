@@ -1410,7 +1410,8 @@ $$"#;
 
     #[test]
     fn test_extract_single_quoted_basic() {
-        let (content, consumed) = extract_single_quoted("'/path/to/file.yaml'").unwrap();
+        let (content, consumed) =
+            extract_single_quoted("'/path/to/file.yaml'", DocFormat::Yaml).unwrap();
         assert_eq!(content, "/path/to/file.yaml");
         assert_eq!(consumed, 20);
     }
@@ -1418,21 +1419,22 @@ $$"#;
     #[test]
     fn test_extract_single_quoted_escaped() {
         // '/file''s.yaml' = ' f i l e ' ' s . y a m l ' = 15 chars
-        let (content, consumed) = extract_single_quoted("'/file''s.yaml'").unwrap();
+        let (content, consumed) =
+            extract_single_quoted("'/file''s.yaml'", DocFormat::Yaml).unwrap();
         assert_eq!(content, "/file's.yaml");
         assert_eq!(consumed, 15);
     }
 
     #[test]
     fn test_extract_single_quoted_empty() {
-        let (content, consumed) = extract_single_quoted("''").unwrap();
+        let (content, consumed) = extract_single_quoted("''", DocFormat::Yaml).unwrap();
         assert_eq!(content, "");
         assert_eq!(consumed, 2);
     }
 
     #[test]
     fn test_extract_single_quoted_no_quote() {
-        let err = extract_single_quoted("no quote").unwrap_err();
+        let err = extract_single_quoted("no quote", DocFormat::Yaml).unwrap_err();
         assert!(
             err.message.contains("Expected single-quoted file path"),
             "Error: {}",
@@ -1442,7 +1444,7 @@ $$"#;
 
     #[test]
     fn test_extract_single_quoted_unterminated() {
-        let err = extract_single_quoted("'unterminated").unwrap_err();
+        let err = extract_single_quoted("'unterminated", DocFormat::Yaml).unwrap_err();
         assert!(
             err.message.contains("Unterminated file path string"),
             "Error: {}",
@@ -1458,7 +1460,7 @@ $$"#;
     #[test]
     fn test_extract_single_quoted_utf8_cjk_path() {
         let input = "'/tmp/数据/视图.yaml'";
-        let (content, consumed) = extract_single_quoted(input).unwrap();
+        let (content, consumed) = extract_single_quoted(input, DocFormat::Yaml).unwrap();
         assert_eq!(content, "/tmp/数据/视图.yaml");
         assert_eq!(consumed, input.len());
     }
@@ -1466,7 +1468,7 @@ $$"#;
     #[test]
     fn test_extract_single_quoted_utf8_accented_path() {
         let input = "'/Users/café/définition.yaml'";
-        let (content, consumed) = extract_single_quoted(input).unwrap();
+        let (content, consumed) = extract_single_quoted(input, DocFormat::Yaml).unwrap();
         assert_eq!(content, "/Users/café/définition.yaml");
         assert_eq!(consumed, input.len());
     }
@@ -1474,7 +1476,7 @@ $$"#;
     #[test]
     fn test_extract_single_quoted_utf8_emoji_path() {
         let input = "'/tmp/🦆-data.yaml'";
-        let (content, consumed) = extract_single_quoted(input).unwrap();
+        let (content, consumed) = extract_single_quoted(input, DocFormat::Yaml).unwrap();
         assert_eq!(content, "/tmp/🦆-data.yaml");
         assert_eq!(consumed, input.len());
     }
@@ -1691,6 +1693,13 @@ $$"#;
             plan_create("CREATE SEMANTIC VIEW v FROM OSSIE YAML $$version: '0.2'$$").unwrap_err();
         assert!(
             err.message.contains("unsupported Ossie version '0.2'"),
+            "{}",
+            err.message
+        );
+        let err = plan_create("CREATE SEMANTIC VIEW v FROM OSSIE YAML FILE /d.yaml").unwrap_err();
+        assert!(
+            err.message
+                .contains("Use: FROM OSSIE YAML FILE '/path/to/file.yaml'"),
             "{}",
             err.message
         );
