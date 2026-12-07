@@ -266,12 +266,14 @@ fn a_materialization_over_a_variable_is_not_used() {
     let mut def = sales_analysis();
     def.materializations = vec![
         crate::model::Materialization {
+            columns: Vec::new(),
             name: "by_region".to_string(),
             table: "mat_by_region".to_string(),
             dimensions: vec!["region".to_string()],
             metrics: vec!["adjusted_total".to_string()],
         },
         crate::model::Materialization {
+            columns: Vec::new(),
             name: "plain".to_string(),
             table: "mat_plain".to_string(),
             dimensions: vec!["region".to_string()],
@@ -318,6 +320,7 @@ fn a_materialization_over_a_variable_through_a_dotted_name_is_not_used() {
         ..Default::default()
     });
     def.materializations = vec![crate::model::Materialization {
+        columns: Vec::new(),
         name: "over_d".to_string(),
         table: "mat_over_d".to_string(),
         dimensions: vec!["region".to_string()],

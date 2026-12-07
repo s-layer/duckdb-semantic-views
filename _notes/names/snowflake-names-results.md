@@ -1,6 +1,6 @@
 # Snowflake member-name scoping: fixture results (2026-12-07)
 
-Fixture: snowflake-names-fixture.sql (dsv branch claude/project-thread-ndsg1p, _notes/names/). Ran on Paul's Mac through dbt's snowflake target, 67 statements, 19 errors (all answers). Full raw output stays on the Mac at /tmp/names-fixture/.
+Fixture: snowflake-names-fixture.sql, in this folder, run with run_snowflake_fixture.py through a dbt Snowflake target: 67 statements, 19 errors (all answers).
 
 ## CREATE
 | Case | What | Snowflake |

@@ -409,6 +409,7 @@ fn arb_materialization() -> impl Strategy<Value = Materialization> {
         proptest::collection::vec(arb_name(), 0..=3),
     )
         .prop_map(|(name, table, dimensions, metrics)| Materialization {
+            columns: Vec::new(),
             name,
             table,
             dimensions,
@@ -1155,6 +1156,7 @@ fn arb_oracle_def_untagged() -> impl Strategy<Value = SemanticViewDefinition> {
                 });
                 let materializations = if want_mat {
                     vec![Materialization {
+                        columns: Vec::new(),
                         name: "mat".to_string(),
                         table: "mt".to_string(),
                         dimensions: vec![dim.clone()],

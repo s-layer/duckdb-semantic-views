@@ -6,7 +6,7 @@ use crate::util::suggest_closest;
 
 use super::error::QueryError;
 use super::expr_items::{lower_expression_items, ItemError};
-use super::items::{aliases_for, Item, OutputColumns, RequestItems};
+use super::items::{aliases_for, default_names_for, Item, OutputColumns, RequestItems};
 use super::wire::{build_projected_sql, frame_bind_payload, parse_varchar_list, view_key};
 
 // ---------------------------------------------------------------------------
@@ -317,7 +317,7 @@ unsafe fn semantic_view_bind_body(
     // Lay the columns out as the items ask (aliases, column_order).
     let column_names = crate::expand::output_column_names(&view_name, def, &req)
         .map_err(|e| lowered.relabel(&QueryError::from(lowered.for_request(e)).to_string()))?;
-    let display: Vec<String> = column_names
+    let mut display: Vec<String> = column_names
         .iter()
         .map(|c| {
             shared
@@ -326,6 +326,15 @@ unsafe fn semantic_view_bind_body(
                 .map_or_else(|| c.clone(), str::to_string)
         })
         .collect();
+    // The dimensions' columns come first.
+    for (shown, default) in display
+        .iter_mut()
+        .zip(default_names_for(&items.dimensions, &dimensions))
+    {
+        if let Some(name) = default {
+            *shown = name;
+        }
+    }
     let output = OutputColumns::with_display(
         &column_names,
         &display,

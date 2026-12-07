@@ -503,7 +503,7 @@ fn member_datasets(
 
 /// Does `expr`, a metric on dataset `own`, read another dataset: a reference
 /// qualified by another table's alias, or a bare reference to a member that
-/// lives elsewhere (another table's, or an LOD member)?
+/// lives only elsewhere (another table's, or an LOD member)?
 fn reads_other_dataset(
     expr: &str,
     own: usize,
@@ -512,9 +512,12 @@ fn reads_other_dataset(
 ) -> bool {
     crate::expr_tokens::scan_references(expr).iter().any(|r| {
         if r.is_bare() {
+            // A bare name reads the dataset's own member of the name when it
+            // has one, though another table has one too
+            // (`expand::shared_names`).
             placed
                 .get(&r.key())
-                .is_some_and(|at| at.iter().any(|a| *a != Some(own)))
+                .is_some_and(|at| !at.contains(&Some(own)) && at.iter().any(|a| *a != Some(own)))
         } else {
             tables
                 .index

@@ -20,6 +20,11 @@ pub struct Item {
     /// The output column's name, unquoted (`r` for `AS r`, `My R` for
     /// `AS "My R"`), or `None` to keep the member's own name.
     pub alias: Option<String>,
+    /// `alias` is the member's own name, which the request did not give: a
+    /// shared fact read in DIMENSIONS, named as declared
+    /// ([`lower_shared_items`]). A repeat of it takes a suffix (`amount_2`),
+    /// as a repeated member name does, where a repeated alias is refused.
+    pub default_alias: bool,
 }
 
 /// Parse one item: `<member> [AS <alias>]`.
@@ -61,11 +66,13 @@ pub fn parse_item(raw: &str) -> Result<Item, String> {
         return Ok(Item {
             member: member.to_string(),
             alias,
+            default_alias: false,
         });
     }
     Ok(Item {
         member: member.to_string(),
         alias,
+        default_alias: false,
     })
 }
 
@@ -249,9 +256,28 @@ pub fn aliases_for(items: &[Item], expanded: &[String]) -> Result<Vec<Option<Str
                 .iter()
                 .zip(&keys)
                 .find(|(_, k)| **k == m)
-                .and_then(|(item, _)| item.alias.clone())
+                .and_then(|(item, _)| item.alias.clone().filter(|_| !item.default_alias))
         })
         .collect())
+}
+
+/// The default name ([`Item::default_alias`]) of each expanded member of
+/// `items`, matched as [`aliases_for`] matches aliases; `None` for the rest.
+/// It is the column's name unless another column takes it first.
+#[must_use]
+pub fn default_names_for(items: &[Item], expanded: &[String]) -> Vec<Option<String>> {
+    let key = |member: &str| crate::ident::normalize_ident_part(member);
+    expanded
+        .iter()
+        .map(|m| {
+            let m = key(m);
+            items
+                .iter()
+                .find(|item| key(&item.member) == m)
+                .filter(|item| item.default_alias)
+                .and_then(|item| item.alias.clone())
+        })
+        .collect()
 }
 
 /// A request's three item lists and its column order, parsed.
@@ -342,6 +368,7 @@ pub fn lower_shared_items(
                             .and_then(|mut parts| parts.pop())
                             .unwrap_or_default();
                         item.alias = shared.display(&column).map(str::to_string);
+                        item.default_alias = item.alias.is_some();
                     }
                 }
             }
@@ -410,6 +437,20 @@ impl OutputColumns {
                 .map(|g| aliases[*g as usize].len())
                 .sum()
         };
+        // Each column's own name, which a suffix must not take from a later
+        // column (`region_2` listed after two `region`s).
+        let own: Vec<String> = Group::DEFAULT_ORDER
+            .iter()
+            .flat_map(|g| {
+                let start = start_of(*g);
+                aliases[*g as usize]
+                    .iter()
+                    .enumerate()
+                    .map(move |(k, alias)| {
+                        alias.clone().unwrap_or_else(|| display[start + k].clone())
+                    })
+            })
+            .collect();
         let mut columns: Vec<(usize, String)> = Vec::with_capacity(total);
         // Whether each column of `columns` is named without an alias.
         let mut unaliased: Vec<bool> = Vec::with_capacity(total);
@@ -431,11 +472,13 @@ impl OutputColumns {
                         ));
                     }
                     let base = name;
-                    // At most `total` names are taken, so one of the first
-                    // `total + 1` suffixes is free.
-                    name = (2..=total + 2)
+                    // At most `2 * total` names are taken or owned.
+                    name = (2..=2 * total + 2)
                         .map(|n| format!("{base}_{n}"))
-                        .find(|candidate| taken(&columns, candidate).is_none())
+                        .find(|candidate| {
+                            taken(&columns, candidate).is_none()
+                                && !own.iter().any(|o| o.eq_ignore_ascii_case(candidate))
+                        })
                         .unwrap_or_default();
                 }
                 columns.push((start + k, name));
@@ -465,6 +508,7 @@ mod tests {
         Item {
             member: member.to_string(),
             alias: alias.map(str::to_string),
+            default_alias: false,
         }
     }
 
@@ -783,6 +827,27 @@ mod tests {
         );
     }
 
+    /// A suffix never takes a name a later column has as its own.
+    #[test]
+    fn a_suffix_skips_a_name_a_later_column_has() {
+        let expansion = names(&["o.region", "c.region", "region_2"]);
+        let display = names(&["region", "region", "region_2"]);
+        let out = OutputColumns::with_display(
+            &expansion,
+            &display,
+            [&[None, None, None], &[], &[]],
+            Group::DEFAULT_ORDER,
+        )
+        .unwrap();
+        assert_eq!(
+            out.columns
+                .iter()
+                .map(|(_, n)| n.as_str())
+                .collect::<Vec<_>>(),
+            vec!["region", "region_3", "region_2"]
+        );
+    }
+
     /// An alias still may not repeat a name, nor may a name repeat an alias.
     #[test]
     fn an_alias_colliding_with_a_column_is_still_refused() {
@@ -801,5 +866,32 @@ mod tests {
             .unwrap_err();
             assert!(err.contains("two columns of the query are named"), "{err}");
         }
+    }
+    /// A shared fact's declared name in DIMENSIONS is a default name, not an
+    /// alias: two of them take a suffix where two aliases would be refused.
+    #[test]
+    fn default_names_take_a_suffix_where_aliases_are_refused() {
+        let mut a = item("o.\"o.amount\"", Some("amount"));
+        let mut b = item("c.\"c.amount\"", Some("amount"));
+        a.default_alias = true;
+        b.default_alias = true;
+        let items = [a, b];
+        let expanded = vec!["o.\"o.amount\"".to_string(), "c.\"c.amount\"".to_string()];
+        let aliases = aliases_for(&items, &expanded).unwrap();
+        assert_eq!(aliases, vec![None, None]);
+        let display: Vec<String> = default_names_for(&items, &expanded)
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect();
+        let names = vec!["x1".to_string(), "x2".to_string()];
+        let out = OutputColumns::with_display(
+            &names,
+            &display,
+            [&aliases, &[], &[]],
+            Group::DEFAULT_ORDER,
+        )
+        .unwrap();
+        let shown: Vec<&str> = out.columns.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(shown, ["amount", "amount_2"]);
     }
 }

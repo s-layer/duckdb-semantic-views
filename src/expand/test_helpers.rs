@@ -373,6 +373,7 @@ impl TestFixtureExt for SemanticViewDefinition {
         metrics: &[&str],
     ) -> Self {
         self.materializations.push(Materialization {
+            columns: Vec::new(),
             name: name.to_string(),
             table: table.to_string(),
             dimensions: dimensions.iter().map(|s| s.to_string()).collect(),

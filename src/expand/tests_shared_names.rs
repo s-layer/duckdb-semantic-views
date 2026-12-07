@@ -455,13 +455,70 @@ fn a_materialization_naming_a_shared_name_bare_is_refused() {
     let bare = def().with_materialization("m", "agg", &["region"], &["o.cnt"]);
     let err = lower_shared_names(&bare).unwrap_err();
     assert_eq!(err.context.as_deref(), Some("materialization 'm'"));
+    // Named with its table, an entry becomes the internal name, and the
+    // table's column is the declared name.
     let def = def().with_materialization("m", "agg", &["o.region"], &["o.cnt"]);
     let lowered = lower_shared_names(&def).unwrap();
+    let mat = &lowered.materializations[0];
+    assert_eq!(mat.dimensions, vec!["\"o.region\""]);
+    assert_eq!(mat.metrics, vec!["\"o.cnt\""]);
     assert_eq!(
-        lowered.materializations[0].dimensions,
-        vec!["o.\"o.region\""]
+        mat.columns,
+        vec![
+            ("\"o.region\"".to_string(), "region".to_string()),
+            ("\"o.cnt\"".to_string(), "cnt".to_string())
+        ]
     );
-    assert_eq!(lowered.materializations[0].metrics, vec!["o.\"o.cnt\""]);
+}
+
+/// A materialization of shared members, named with their tables, serves the
+/// query that names the same members.
+#[test]
+fn a_materialization_of_shared_members_serves_their_query() {
+    let def = def().with_materialization("m", "sn_agg", &["o.region"], &["o.cnt"]);
+    let sql = expand("sn", &def, &request(&["o.region"], &["o.cnt"], None)).unwrap();
+    assert!(sql.contains("sn_agg"), "{sql}");
+    // The table's columns are the declared names.
+    let conn = db();
+    conn.execute_batch("CREATE TABLE sn_agg AS SELECT 'EU' AS region, 901 AS cnt")
+        .unwrap();
+    let cols = output_column_names("sn", &def, &request(&["o.region"], &["o.cnt"], None)).unwrap();
+    let probe = format!(
+        "SELECT {} FROM ({sql}) q",
+        cols.iter()
+            .map(|c| format!("q.{}", quote_ident(c)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let row: (String, i32) = conn
+        .query_row(&probe, [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap_or_else(|e| panic!("{e}\n{probe}"));
+    assert_eq!(row, ("EU".to_string(), 901));
+    // The other table's members of those names are another query.
+    let sql = expand("sn", &def, &request(&["c.region"], &["c.cnt"], None)).unwrap();
+    assert!(!sql.contains("sn_agg"), "{sql}");
+}
+
+/// Not only shared names: a materialization may name a member with its
+/// table, as a query may.
+#[test]
+fn a_materialization_naming_members_with_their_tables_serves_their_query() {
+    let def = orders_view_without_shared_names();
+    let dim = def.dimensions[0].clone();
+    let met = def.metrics[0].clone();
+    let table = dim
+        .source_table
+        .clone()
+        .unwrap_or_else(|| def.tables[0].alias.clone());
+    let mtable = met
+        .source_table
+        .clone()
+        .unwrap_or_else(|| def.tables[0].alias.clone());
+    let qd = format!("{table}.{}", dim.name);
+    let qm = format!("{mtable}.{}", met.name);
+    let def = def.with_materialization("m", "agg_t", &[qd.as_str()], &[qm.as_str()]);
+    let sql = expand("sn", &def, &request(&[&dim.name], &[&met.name], None)).unwrap();
+    assert!(sql.contains("agg_t"), "{sql}");
 }
 
 #[test]
@@ -560,4 +617,76 @@ fn shared_names_round_trip_through_ossie() {
             .unwrap_or_else(|e| panic!("{e}\n{yaml}"));
         assert_eq!(members(&back), members(&def), "{yaml}");
     }
+}
+
+/// A comment is no name: a shared name in one is neither ambiguous nor
+/// rewritten, and an apostrophe in one opens no string.
+#[test]
+fn query_text_lowering_skips_comments() {
+    let shared = SharedNames::of(&def()).unwrap();
+    assert_eq!(
+        shared
+            .lower_query_text("o.region = 'EU' /* not the customer region */")
+            .unwrap(),
+        "o.\"o.region\" = 'EU' /* not the customer region */"
+    );
+    assert_eq!(
+        shared.lower_query_text("o.cnt -- per region").unwrap(),
+        "o.\"o.cnt\" -- per region"
+    );
+}
+
+#[test]
+fn an_apostrophe_in_a_comment_hides_no_name() {
+    let shared = SharedNames::of(&def()).unwrap();
+    let err = shared
+        .lower_query_text("o.region = 'x' -- customer's\nOR region = 'y'")
+        .unwrap_err();
+    assert_eq!(err.name, "region");
+}
+
+#[test]
+fn a_comment_in_a_derived_metric_names_nothing() {
+    let def = def().with_metric("per_cnt", "o.total / c.cnt -- per cnt", None);
+    let lowered = lower_shared_names(&def).unwrap();
+    let m = lowered
+        .metrics
+        .iter()
+        .find(|m| m.name == "per_cnt")
+        .unwrap();
+    assert_eq!(m.expr, "o.\"o.total\" / c.\"c.cnt\" -- per cnt");
+}
+
+/// The choices an ambiguity offers can be written back as they read.
+#[test]
+fn the_choices_quote_a_name_that_needs_it() {
+    let err = AmbiguousName {
+        name: "Order Date".to_string(),
+        tables: vec!["c".to_string(), "o".to_string()],
+        context: None,
+    };
+    assert_eq!(err.choices(), "c.\"Order Date\" or o.\"Order Date\"");
+}
+
+/// Each table's `total` reads its own `amount`, so each stays on its dataset
+/// in the 0.3.0 export, rather than moving to the model as if it read the
+/// other table's.
+#[test]
+fn shared_table_metrics_stay_on_their_datasets_in_the_ossie_export() {
+    use crate::render_ossie::{render_ossie_export, OssieVersion};
+    let yaml = render_ossie_export("sn", &def(), OssieVersion::V0_3_0).unwrap();
+    let doc: serde_json::Value = yaml_serde::from_str(&yaml).unwrap();
+    let names = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|m| m["name"].as_str().unwrap().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for ds in doc["datasets"].as_array().unwrap() {
+        assert_eq!(names(&ds["metrics"]), ["cnt", "total"], "{yaml}");
+    }
+    assert_eq!(names(&doc["metrics"]), ["per_customer"], "{yaml}");
 }

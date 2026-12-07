@@ -714,6 +714,12 @@ pub struct Materialization {
     /// Must be a subset of the semantic view's declared metrics.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub metrics: Vec<String>,
+    /// The expansion's working copy only, never stored: for a member two
+    /// tables share, its internal name's key and the column of `table` that
+    /// holds it, the declared name (`"o.region"` -> `region`), which
+    /// `expand::shared_names` records when it renames the member.
+    #[serde(skip)]
+    pub columns: Vec<(String, String)>,
 }
 
 /// A view-level variable (Snowflake's `VARIABLES` clause, Phase 6.5):
@@ -5201,6 +5207,7 @@ comment: Revenue analytics view
         #[test]
         fn materialization_json_roundtrip() {
             let mat = Materialization {
+                columns: Vec::new(),
                 name: "daily_rev".to_string(),
                 table: "daily_revenue_agg".to_string(),
                 dimensions: vec!["region".to_string()],
@@ -5217,6 +5224,7 @@ comment: Revenue analytics view
         #[test]
         fn materialization_yaml_roundtrip() {
             let mat = Materialization {
+                columns: Vec::new(),
                 name: "daily_rev".to_string(),
                 table: "catalog.schema.daily_revenue_agg".to_string(),
                 dimensions: vec!["region".to_string()],
@@ -5244,6 +5252,7 @@ comment: Revenue analytics view
                     ..Default::default()
                 }],
                 materializations: vec![Materialization {
+                    columns: Vec::new(),
                     name: "daily_rev".to_string(),
                     table: "daily_revenue_agg".to_string(),
                     dimensions: vec!["region".to_string()],
@@ -5316,6 +5325,7 @@ materializations:
         #[test]
         fn materialization_empty_dims_and_metrics_omitted_from_json() {
             let mat = Materialization {
+                columns: Vec::new(),
                 name: "test".to_string(),
                 table: "t".to_string(),
                 dimensions: vec![],

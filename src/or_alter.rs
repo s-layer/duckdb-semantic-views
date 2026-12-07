@@ -79,15 +79,41 @@ pub fn merge(
     };
     new.created_on.clone_from(&old.created_on);
     new.tags.clone_from(&old.tags);
-    keep_tags(&mut new.tables, &old.tables, |t| &t.alias, |t| &mut t.tags);
+    let table_keys = |d: &SemanticViewDefinition| -> Vec<String> {
+        d.tables
+            .iter()
+            .map(|t| normalize_ident_part(&t.alias))
+            .collect()
+    };
+    let new_tables = table_keys(&new);
+    keep_tags(
+        &mut new.tables,
+        &new_tables,
+        &old.tables,
+        &table_keys(old),
+        |t| &mut t.tags,
+    );
+    // A member is its table's member of its name: two tables may each hold
+    // one of a name (`expand::shared_names`).
+    let (new_dims, new_facts, new_metrics) = member_keys(&new);
+    let (old_dims, old_facts, old_metrics) = member_keys(old);
     keep_tags(
         &mut new.dimensions,
+        &new_dims,
         &old.dimensions,
-        |d| &d.name,
+        &old_dims,
         |d| &mut d.tags,
     );
-    keep_tags(&mut new.facts, &old.facts, |f| &f.name, |f| &mut f.tags);
-    keep_tags(&mut new.metrics, &old.metrics, |m| &m.name, |m| &mut m.tags);
+    keep_tags(&mut new.facts, &new_facts, &old.facts, &old_facts, |f| {
+        &mut f.tags
+    });
+    keep_tags(
+        &mut new.metrics,
+        &new_metrics,
+        &old.metrics,
+        &old_metrics,
+        |m| &mut m.tags,
+    );
     if new.materializations.is_empty() && resolves_alike(old, &new) {
         new.materializations = old
             .materializations
@@ -126,16 +152,42 @@ fn resolves_alike(old: &SemanticViewDefinition, new: &SemanticViewDefinition) ->
     same(old_db, new_db) && same(old_schema, new_schema)
 }
 
-/// Give each object of `new` the tags of the object of `old` with its name.
-fn keep_tags<T: Clone>(
+/// Each dimension's, fact's and metric's key: its table (as
+/// `expand::members_with_tables` gives it, the first table for a dimension or
+/// fact declared without one) and its name, each as `DuckDB` matches names.
+fn member_keys(def: &SemanticViewDefinition) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut keys: Vec<String> = crate::expand::members_with_tables(def)
+        .into_iter()
+        .map(|(name, table, _)| {
+            format!(
+                "{}\u{0}{}",
+                table.map_or_else(String::new, normalize_ident_part),
+                normalize_ident_part(name)
+            )
+        })
+        .collect();
+    let metrics = keys.split_off(def.dimensions.len() + def.facts.len());
+    let facts = keys.split_off(def.dimensions.len());
+    (keys, facts, metrics)
+}
+
+/// Give each object of `new` the tags of the object of `old` with its key
+/// (`new_keys` and `old_keys`, in the objects' order).
+fn keep_tags<T>(
     new: &mut [T],
+    new_keys: &[String],
     old: &[T],
-    name: impl Fn(&T) -> &String,
+    old_keys: &[String],
     tags: impl Fn(&mut T) -> &mut Vec<Tag>,
-) {
-    for n in new.iter_mut() {
-        let key = normalize_ident_part(name(n));
-        if let Some(o) = old.iter().find(|o| normalize_ident_part(name(o)) == key) {
+) where
+    T: Clone,
+{
+    for (n, key) in new.iter_mut().zip(new_keys) {
+        if let Some(o) = old
+            .iter()
+            .zip(old_keys)
+            .find_map(|(o, k)| (k == key).then_some(o))
+        {
             let mut o = o.clone();
             *tags(n) = std::mem::take(tags(&mut o));
         }
@@ -353,6 +405,20 @@ mod tests {
         assert_eq!(got.facts[0].tags, vec![tag("f", "1")]);
         assert_eq!(got.metrics[0].tags, vec![tag("m", "1")]);
         assert_eq!(got.metrics[1].tags, vec![]);
+    }
+
+    /// Two tables' members of one name each keep their own tags.
+    #[test]
+    fn member_tags_follow_the_table_and_the_name() {
+        let body = "TABLES (o AS orders PRIMARY KEY (id), c AS customers PRIMARY KEY (id)) \
+            RELATIONSHIPS (oc AS o(cust_id) REFERENCES c) \
+            DIMENSIONS (o.region AS o.region, c.region AS c.region)";
+        let mut old = def(body);
+        old.dimensions[0].tags = vec![tag("pii", "no")];
+        old.dimensions[1].tags = vec![tag("pii", "yes")];
+        let got = merge("v", def(body), Some(&old));
+        assert_eq!(got.dimensions[0].tags, vec![tag("pii", "no")]);
+        assert_eq!(got.dimensions[1].tags, vec![tag("pii", "yes")]);
     }
 
     #[test]

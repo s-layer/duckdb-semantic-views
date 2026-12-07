@@ -417,7 +417,9 @@ impl SharedNames {
         if text.trim_end().ends_with('*') {
             return Ok(text.to_string());
         }
-        let refs = scan_references_outside_subqueries(text);
+        // A comment holds no names; blanking keeps every offset.
+        let blanked = crate::util::blank_sql_comments(text);
+        let refs = scan_references_outside_subqueries(&blanked);
         self.lower_refs(text, &refs, None, None, Reader::Members)
             .map_err(|key| self.ambiguous(&key, None))
     }
@@ -466,14 +468,11 @@ impl AmbiguousName {
     /// `o.region or c.region`, for a message.
     #[must_use]
     pub fn choices(&self) -> String {
-        let name = if self.name.contains('.') || self.name.contains('"') {
-            quote_ident(&self.name)
-        } else {
-            self.name.clone()
-        };
+        let quoted = super::resolution::quote_ident_if_needed;
+        let name = quoted(&self.name);
         self.tables
             .iter()
-            .map(|t| format!("{t}.{name}"))
+            .map(|t| format!("{}.{name}", quoted(t)))
             .collect::<Vec<_>>()
             .join(" or ")
     }
@@ -530,8 +529,9 @@ pub fn lower_shared_names(
         } else {
             reader
         };
+        let blanked = crate::util::blank_sql_comments(e);
         shared
-            .lower_refs(e, &scan_references(e), table, this, reader)
+            .lower_refs(e, &scan_references(&blanked), table, this, reader)
             .map_err(|key| shared.ambiguous(&key, Some(what())))
     };
     let internal_of = |name: &str, table: Option<&str>| -> Option<String> {
@@ -592,17 +592,23 @@ pub fn lower_shared_names(
             m.name = internal;
         }
     }
+    // A materialization names a shared member with its table (a bare shared
+    // name is refused): the entry becomes the member's internal name, and its
+    // table's column for the member is the declared name
+    // (`materialization::build_materialized_sql`).
     for mat in &mut out.materializations {
         let what = || format!("materialization '{}'", mat.name);
-        let lowered: Vec<String> = mat
-            .dimensions
-            .iter()
-            .chain(&mat.metrics)
-            .map(|n| expr(n, None, None, Reader::Members, &what))
-            .collect::<Result<_, _>>()?;
-        let (dims, metrics) = lowered.split_at(mat.dimensions.len());
-        mat.dimensions = dims.to_vec();
-        mat.metrics = metrics.to_vec();
+        let mut columns = Vec::new();
+        for n in mat.dimensions.iter_mut().chain(mat.metrics.iter_mut()) {
+            let stored = shared
+                .stored_name(n)
+                .map_err(|e| shared.ambiguous(&normalize_ident_part(&e.name), Some(what())))?;
+            if let Some(declared) = shared.declared(&stored) {
+                columns.push((normalize_ident_part(&stored), declared.to_string()));
+            }
+            *n = stored;
+        }
+        mat.columns = columns;
     }
     Ok(Cow::Owned(out))
 }

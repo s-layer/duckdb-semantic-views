@@ -225,6 +225,7 @@ pub fn lower_expression_items(
             *item = Item {
                 member: quote_ident(&name),
                 alias: Some(item.alias.take().or(crossed).unwrap_or(text)),
+                default_alias: item.default_alias,
             };
         }
     }

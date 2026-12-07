@@ -872,7 +872,7 @@ Declares named grouping expressions available for queries.
        per_customer  AS o.order_count / c.order_count
    )
 
-A table's own expressions read a bare name as that table's member, so ``SUM(amount)`` on ``o`` reads ``o``'s fact ``amount`` when another table also has one, and a metric reads its table's metric. A dimension's name in the table's own expressions still reads the table's column of that name, as it does when no other table has the name. Anywhere else, the name is written with its table: a derived metric or a materialization that names a shared name bare is refused (Snowflake's 000904), as is a query (see :ref:`ref-sv-name-resolution`). A derived metric's name may be no table member's name. ``SHOW``, ``DESCRIBE`` and ``GET_DDL`` list each member under its own table, as declared. A view where two tables share a name is stored in format 5: 0.18.0 to 0.21.0 refuse to read it, while 0.17.0 and older open it without checking, so don't open such a database with them.
+A table's own expressions read a bare name as that table's member, so ``SUM(amount)`` on ``o`` reads ``o``'s fact ``amount`` when another table also has one, and a metric reads its table's metric. A dimension's name in the table's own expressions still reads the table's column of that name, as it does when no other table has the name; Snowflake reads the dimension, and this is to change to match it. Anywhere else, the name is written with its table: a derived metric or a materialization that names a shared name bare is refused (Snowflake's 000904), as is a query (see :ref:`ref-sv-name-resolution`). A derived metric's name may be no table member's name. ``SHOW``, ``DESCRIBE`` and ``GET_DDL`` list each member under its own table, as declared. A view where two tables share a name is stored in format 5: 0.18.0 to 0.21.0 refuse to read it, while 0.17.0 and older open it without checking, so don't open such a database with them.
 
 .. versionchanged:: 0.22.0
 
@@ -1171,6 +1171,12 @@ Declares named materializations that map pre-aggregated tables to the dimensions
 - ``TABLE <table_name>``, the physical table containing pre-aggregated data. Supports catalog-qualified names (``catalog.schema.table``). The table is not validated for existence at define time (it may be created later by external tools like dbt).
 - ``DIMENSIONS (<dim_name>, ...)``, optional. Dimension names from the view's ``DIMENSIONS`` clause that the materialization table covers.
 - ``METRICS (<metric_name>, ...)``, optional. Metric names from the view's ``METRICS`` clause that the materialization table covers.
+
+A name in either list may carry its table (``o.region``), as in a query, and a name two tables share must (see :ref:`member names <ref-create-member-names>`).
+
+.. versionchanged:: 0.22.0
+
+   A name in ``DIMENSIONS`` or ``METRICS`` may carry its table.
 
 At least one of ``DIMENSIONS`` or ``METRICS`` must be specified in each materialization entry.
 

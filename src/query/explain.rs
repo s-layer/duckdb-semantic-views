@@ -6,7 +6,7 @@ use crate::util::suggest_closest;
 
 use super::error::QueryError;
 use super::expr_items::{lower_expression_items, ItemError};
-use super::items::{aliases_for, OutputColumns, RequestItems};
+use super::items::{aliases_for, default_names_for, OutputColumns, RequestItems};
 use crate::expand::wildcard::{expand_wildcards, WildcardItemType};
 
 use super::wire::parse_varchar_list;
@@ -343,7 +343,7 @@ unsafe fn explain_semantic_view_bind_body(
         .map_err(|e| lowered.relabel(&QueryError::from(lowered.for_request(e)).to_string()))?;
     let column_names = crate::expand::output_column_names(&view_name, def, &req)
         .map_err(|e| lowered.relabel(&QueryError::from(lowered.for_request(e)).to_string()))?;
-    let display: Vec<String> = column_names
+    let mut display: Vec<String> = column_names
         .iter()
         .map(|c| {
             shared
@@ -352,6 +352,15 @@ unsafe fn explain_semantic_view_bind_body(
                 .map_or_else(|| c.clone(), str::to_string)
         })
         .collect();
+    // The dimensions' columns come first.
+    for (shown, default) in display
+        .iter_mut()
+        .zip(default_names_for(&items.dimensions, &dimensions))
+    {
+        if let Some(name) = default {
+            *shown = name;
+        }
+    }
     OutputColumns::with_display(
         &column_names,
         &display,

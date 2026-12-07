@@ -5087,6 +5087,27 @@ mod tests {
         );
     }
 
+    /// A materialization names a member with its table, as a query may; a
+    /// name two tables share needs it.
+    #[test]
+    fn parse_keyword_body_materialization_names_members_with_their_tables() {
+        let body = "AS TABLES (o AS orders PRIMARY KEY (id), c AS customers PRIMARY KEY (id)) \
+                     RELATIONSHIPS (oc AS o(cust_id) REFERENCES c) \
+                     DIMENSIONS (o.region AS o.region, c.region AS c.region) \
+                     METRICS (o.revenue AS SUM(o.amount)) \
+                     MATERIALIZATIONS (m AS (TABLE t1, DIMENSIONS (o.region), METRICS (o.revenue)))";
+        let kb = parse_keyword_body(body, 0).unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(kb.materializations[0].dimensions, vec!["o.region"]);
+        // The table must hold the member.
+        let body = body.replace("METRICS (o.revenue))", "METRICS (c.revenue))");
+        let err = parse_keyword_body(&body, 0).unwrap_err();
+        assert!(
+            err.message.contains("metric 'c.revenue' not found"),
+            "{}",
+            err.message
+        );
+    }
+
     #[test]
     fn parse_keyword_body_without_materializations_has_empty_vec() {
         let body = "AS TABLES (o AS orders PRIMARY KEY (id)) \

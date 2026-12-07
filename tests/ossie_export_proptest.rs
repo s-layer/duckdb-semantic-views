@@ -1205,6 +1205,7 @@ fn arb_def() -> impl Strategy<Value = SemanticViewDefinition> {
                     comment: Some("floor".into()),
                 }];
                 def.materializations = vec![Materialization {
+                    columns: Vec::new(),
                     name: "daily".into(),
                     table: "agg.daily".into(),
                     dimensions: vec![first_dim.clone()],

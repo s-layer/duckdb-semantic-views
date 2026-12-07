@@ -1129,6 +1129,7 @@ fn meeting_table_query_inner_joins_every_hop() {
 fn meeting_table_query_is_not_routed_to_a_materialization() {
     let mut def = notes_with_every_metric("o");
     def.materializations = vec![crate::model::Materialization {
+        columns: Vec::new(),
         name: "by_qty_kind".to_string(),
         table: "nmat".to_string(),
         dimensions: vec!["qty".to_string(), "kind".to_string()],
