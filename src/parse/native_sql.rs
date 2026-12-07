@@ -17,7 +17,7 @@
 //! `cargo test`.
 
 #[cfg(feature = "extension")]
-use super::{CreateMode, RewriteAction};
+use super::{CreateMode, DocFormat, RewriteAction};
 #[cfg(feature = "extension")]
 use crate::catalog::writes::{
     create_target_schema_expr, current_database_guard_select, definitions_table_guard_select,
@@ -136,7 +136,8 @@ pub(crate) fn lower_action(action: RewriteAction) -> Result<String, ParseError> 
             name,
             comment,
             mode,
-        } => emit_native_create_from_yaml_file(&file_path, &name, &comment, mode)?,
+            format,
+        } => emit_native_create_from_yaml_file(&file_path, &name, &comment, mode, format)?,
         // DROP / ALTER: pure-SQL race-guard + native DML on the caller's
         // connection. Names carried raw; `SqlLit::escape` at the boundary
         // produces the escaped literal the emission helpers embed (R-1: the
@@ -340,9 +341,10 @@ fn emit_native_create_sql(
     ))
 }
 
-/// Read the FROM YAML FILE sentinel produced by `rewrite_ddl_yaml_file_body`
-/// and emit a transactional INSERT that selects from the
-/// `__sv_compute_create_from_yaml(path, name, kind, comment)` helper TF
+/// Read the FROM YAML FILE / FROM OSSIE YAML FILE action produced by
+/// `rewrite_ddl_file_body` and emit a transactional INSERT that selects from
+/// the `__sv_compute_create_from_yaml` (or, for an Ossie document,
+/// `__sv_compute_create_from_ossie`) helper TF
 /// (registered via the C++ Catalog API in `cpp/src/shim.cpp`). The helper's
 /// bind callback reads the user-supplied path through `DuckDB`'s `FileSystem`
 /// API (subject to `enable_external_access`), calls into Rust to parse
@@ -361,6 +363,7 @@ fn emit_native_create_from_yaml_file(
     view: &ViewRef,
     comment: &str,
     mode: CreateMode,
+    format: DocFormat,
 ) -> Result<String, ParseError> {
     // Phase 65.1 Plan 07 (IN-04 D-24): `kind` is not threaded into the helper
     // TF — the outer INSERT shape (`create_insert`) already encodes the ON
@@ -405,9 +408,13 @@ fn emit_native_create_from_yaml_file(
         temp_tables = temp_tables_expr("new_def::JSON")
     );
     let helper_from = format!(
-        "FROM __sv_compute_create_from_yaml('{path_escaped}', \
+        "FROM {helper}('{path_escaped}', \
             '{name_escaped}', '{comment_escaped}', {})",
-        check_skip_args(&schema_target, mode.skips_if_present())
+        check_skip_args(&schema_target, mode.skips_if_present()),
+        helper = match format {
+            DocFormat::Yaml => "__sv_compute_create_from_yaml",
+            DocFormat::Ossie => "__sv_compute_create_from_ossie",
+        }
     );
 
     // The INSERT shapes are the inline CREATE path's (`create_insert`).

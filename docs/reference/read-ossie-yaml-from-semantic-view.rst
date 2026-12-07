@@ -9,7 +9,7 @@ READ_OSSIE_YAML_FROM_SEMANTIC_VIEW
 
 Scalar function that returns a stored semantic view as an `Apache Ossie <https://github.com/apache/ossie>`_ document, in YAML. Ossie (formerly Open Semantic Interchange, OSI) is a vendor-neutral format for semantic models; Snowflake, dbt and other tools read and write it. Snowflake's counterpart is ``SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW``.
 
-For a definition to re-import into DuckDB, use :ref:`READ_YAML_FROM_SEMANTIC_VIEW <ref-read-yaml>`: its format holds every part of a view. Importing an Ossie document is not supported yet.
+:ref:`CREATE SEMANTIC VIEW ... FROM OSSIE YAML <ref-create-from-ossie-yaml>` reads the document back as the view it came from. :ref:`READ_YAML_FROM_SEMANTIC_VIEW <ref-read-yaml>` is the format to edit by hand.
 
 .. versionadded:: 0.22.0
 

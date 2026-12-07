@@ -145,6 +145,16 @@ extern "C" {
         char **out_ptr, size_t *out_len,
         char *error_buf, size_t error_buf_len);
 
+    // Same contract as sv_compute_create_from_yaml_rust, for an Ossie
+    // document (CREATE SEMANTIC VIEW ... FROM OSSIE YAML FILE): the bytes are
+    // read as Ossie 0.1.1 or 0.3.0.dev0 and turned into the definition.
+    uint8_t sv_compute_create_from_ossie_rust(
+        const uint8_t *content_ptr, size_t content_len,
+        const uint8_t *name_ptr, size_t name_len,
+        const uint8_t *comment_ptr, size_t comment_len,
+        char **out_ptr, size_t *out_len,
+        char *error_buf, size_t error_buf_len);
+
     // Rust FFI behind every CREATE: refuse a definition with a member DuckDB
     // cannot bind (src/ddl/alter_helpers_ffi.rs). Runs in an SvCallerScope.
     // Return codes: 0 every member binds; 1 a member does not bind, or the
@@ -554,6 +564,11 @@ static const std::vector<SvFunctionDoc> &sv_function_docs() {
         {"__sv_compute_create_from_yaml", {"file_path", "view_name", "comment", "schema", "skip_if_present"},
          "Internal helper behind CREATE SEMANTIC VIEW ... FROM YAML FILE. Use "
          "that statement instead; this function is not for direct use.",
+         {},
+         {"semantic_views", "internal"}},
+        {"__sv_compute_create_from_ossie", {"file_path", "view_name", "comment", "schema", "skip_if_present"},
+         "Internal helper behind CREATE SEMANTIC VIEW ... FROM OSSIE YAML FILE. "
+         "Use that statement instead; this function is not for direct use.",
          {},
          {"semantic_views", "internal"}},
         {"__sv_check_create", {"definition", "view_name", "schema", "skip_if_present"},
@@ -1104,11 +1119,21 @@ struct CreateFromYamlLocalState : public LocalTableFunctionState {
     bool emitted = false;
 };
 
-static unique_ptr<FunctionData> sv_create_from_yaml_bind(
+// Shared bind of the two file helpers: `ossie` picks the Ossie reader
+// (__sv_compute_create_from_ossie, FROM OSSIE YAML FILE) over the native YAML
+// one (__sv_compute_create_from_yaml, FROM YAML FILE). Only the function name
+// in the argument errors, the clause in the file errors and the Rust bridge
+// differ.
+static unique_ptr<FunctionData> sv_create_from_doc_bind(
     ClientContext &context,
     TableFunctionBindInput &input,
     vector<LogicalType> &return_types,
-    sv_compat::bind_names_t &names) {
+    sv_compat::bind_names_t &names,
+    bool ossie) {
+    const std::string fn = ossie ? "__sv_compute_create_from_ossie"
+                                 : "__sv_compute_create_from_yaml";
+    const std::string failed = ossie ? "FROM OSSIE YAML FILE failed: "
+                                     : "FROM YAML FILE failed: ";
     auto bd = make_uniq<CreateFromYamlBindData>();
     // FF-15 (code-review 2026-08-08): guard every positional argument before
     // GetValue<string>(), the same up-front check FF-4 gave every other table
@@ -1129,27 +1154,27 @@ static unique_ptr<FunctionData> sv_create_from_yaml_bind(
     // should reject it first, so this is defence in depth either way.
     if (input.inputs.size() != 5) {
         throw BinderException(
-            "__sv_compute_create_from_yaml: expected 5 arguments "
+            fn + ": expected 5 arguments "
             "(file_path, view_name, comment, schema, skip_if_present)");
     }
     if (input.inputs[0].IsNull()) {
         throw BinderException(
-            "__sv_compute_create_from_yaml: file path is required "
+            fn + ": file path is required "
             "(positional arg 0)");
     }
     if (input.inputs[1].IsNull()) {
         throw BinderException(
-            "__sv_compute_create_from_yaml: view name is required "
+            fn + ": view name is required "
             "(positional arg 1)");
     }
     if (input.inputs[2].IsNull()) {
         throw BinderException(
-            "__sv_compute_create_from_yaml: comment is required "
+            fn + ": comment is required "
             "(positional arg 2; pass '' for no comment)");
     }
     if (input.inputs[3].IsNull() || input.inputs[4].IsNull()) {
         throw BinderException(
-            "__sv_compute_create_from_yaml: schema and skip_if_present are required "
+            fn + ": schema and skip_if_present are required "
             "(positional args 3, 4; pass '' for the current schema)");
     }
     bd->file_path = input.inputs[0].GetValue<string>();
@@ -1172,12 +1197,12 @@ static unique_ptr<FunctionData> sv_create_from_yaml_bind(
         handle = fs.OpenFile(bd->file_path, FileFlags::FILE_FLAGS_READ);
     } catch (const std::exception &e) {
         throw BinderException(
-            std::string("FROM YAML FILE failed: ") + e.what());
+            failed + e.what());
     }
     int64_t size = fs.GetFileSize(*handle);
     if (size < 0) {
         throw BinderException(
-            "FROM YAML FILE failed: GetFileSize returned -1 for '" +
+            failed + "GetFileSize returned -1 for '" +
             bd->file_path + "'");
     }
     // Phase 65.1 IN-04: fail-fast on hostile file sizes BEFORE allocating
@@ -1194,7 +1219,7 @@ static unique_ptr<FunctionData> sv_create_from_yaml_bind(
     constexpr int64_t MAX_YAML_BYTES = 16 * 1024 * 1024;
     if (size > MAX_YAML_BYTES) {
         throw BinderException(
-            "FROM YAML FILE failed: file '" + bd->file_path + "' is " +
+            failed + "file '" + bd->file_path + "' is " +
             std::to_string(size) + " bytes (max " +
             std::to_string(MAX_YAML_BYTES) + ")");
     }
@@ -1203,7 +1228,7 @@ static unique_ptr<FunctionData> sv_create_from_yaml_bind(
                               : fs.Read(*handle, yaml_content.data(), size);
     if (got != size) {
         throw BinderException(
-            "FROM YAML FILE failed: short read (" + std::to_string(got) +
+            failed + "short read (" + std::to_string(got) +
             " of " + std::to_string(size) + ") for '" + bd->file_path + "'");
     }
 
@@ -1218,7 +1243,9 @@ static unique_ptr<FunctionData> sv_create_from_yaml_bind(
     char error_buf[1024];
     std::memset(error_buf, 0, sizeof(error_buf));
 
-    uint8_t rc = sv_compute_create_from_yaml_rust(
+    auto *bridge = ossie ? sv_compute_create_from_ossie_rust
+                         : sv_compute_create_from_yaml_rust;
+    uint8_t rc = bridge(
         reinterpret_cast<const uint8_t *>(yaml_content.data()),
         yaml_content.size(),
         reinterpret_cast<const uint8_t *>(bd->view_name.data()),
@@ -1234,7 +1261,7 @@ static unique_ptr<FunctionData> sv_create_from_yaml_bind(
         // Match "FROM YAML FILE failed:" wording for size/parse errors so
         // the legacy phase53 sqllogictest assertions stay green.
         throw BinderException(
-            std::string("FROM YAML FILE failed: ") + error_buf);
+            failed + error_buf);
     }
 
     // Move the heap-owned UTF-8 buffer into bd->new_def, then release the
@@ -1248,6 +1275,22 @@ static unique_ptr<FunctionData> sv_create_from_yaml_bind(
     return_types.push_back(LogicalType::VARCHAR);
     names.emplace_back("new_def");
     return std::move(bd);
+}
+
+static unique_ptr<FunctionData> sv_create_from_yaml_bind(
+    ClientContext &context,
+    TableFunctionBindInput &input,
+    vector<LogicalType> &return_types,
+    sv_compat::bind_names_t &names) {
+    return sv_create_from_doc_bind(context, input, return_types, names, false);
+}
+
+static unique_ptr<FunctionData> sv_create_from_ossie_bind(
+    ClientContext &context,
+    TableFunctionBindInput &input,
+    vector<LogicalType> &return_types,
+    sv_compat::bind_names_t &names) {
+    return sv_create_from_doc_bind(context, input, return_types, names, true);
 }
 
 static unique_ptr<LocalTableFunctionState> sv_create_from_yaml_init_local(
@@ -5438,7 +5481,8 @@ static void sv_register_grammar(DatabaseInstance &db) {
 // ---------------------------------------------------------------------------
 // sv_register_grammar_hooks -- called from Rust after C API init
 // ---------------------------------------------------------------------------
-// Registers the `__sv_compute_create_from_yaml` helper table function, then
+// Registers the `__sv_compute_create_from_yaml` and
+// `__sv_compute_create_from_ossie` helper table functions, then
 // the grammar productions (sv_register_grammar), on the database behind the
 // C API handle. A failure is written to `error_buf`, as the read-side
 // dispatchers report theirs.
@@ -5479,6 +5523,34 @@ extern "C" {
                         snprintf(error_buf, error_buf_len,
                             "sv_register_grammar_hooks: failed to register "
                             "__sv_compute_create_from_yaml helper TF: %s",
+                            helper_err);
+                    }
+                    return false;
+                }
+            }
+            // Same helper for `CREATE SEMANTIC VIEW ... FROM OSSIE YAML FILE`.
+            {
+                LogicalType arg_types[] = {
+                    LogicalType::VARCHAR,  // file_path
+                    LogicalType::VARCHAR,  // view_name
+                    LogicalType::VARCHAR,  // comment (empty = none)
+                    LogicalType::VARCHAR,  // schema (empty = current)
+                    LogicalType::BOOLEAN,  // skip_if_present
+                };
+                char helper_err[1024];
+                std::memset(helper_err, 0, sizeof(helper_err));
+                if (!sv_register_table_function(
+                        db_handle,
+                        "__sv_compute_create_from_ossie",
+                        arg_types, 5,
+                        sv_create_from_ossie_bind,
+                        sv_create_from_yaml_function,
+                        sv_create_from_yaml_init_local,
+                        helper_err, sizeof(helper_err))) {
+                    if (error_buf != nullptr && error_buf_len > 0) {
+                        snprintf(error_buf, error_buf_len,
+                            "sv_register_grammar_hooks: failed to register "
+                            "__sv_compute_create_from_ossie helper TF: %s",
                             helper_err);
                     }
                     return false;

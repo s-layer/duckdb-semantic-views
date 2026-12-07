@@ -70,6 +70,37 @@ SELECT * FROM __sv_compute_create_from_yaml('__TEST_DIR__/ff15_unused.yaml', 'v'
 ----
 schema and skip_if_present are required
 
+# The Ossie file form's helper shares the bind, and names itself.
+statement error
+SELECT * FROM __sv_compute_create_from_ossie(NULL, 'v', '', '', false)
+----
+__sv_compute_create_from_ossie: file path is required (positional arg 0)
+
+statement error
+SELECT * FROM __sv_compute_create_from_ossie('__TEST_DIR__/ff15_unused.yaml', NULL, '', '', false)
+----
+__sv_compute_create_from_ossie: view name is required (positional arg 1)
+
+statement error
+SELECT * FROM __sv_compute_create_from_ossie('__TEST_DIR__/ff15_unused.yaml', 'v', NULL, '', false)
+----
+__sv_compute_create_from_ossie: comment is required (positional arg 2
+
+statement error
+SELECT * FROM __sv_compute_create_from_ossie('__TEST_DIR__/ff15_unused.yaml', 'v', '', NULL, false)
+----
+__sv_compute_create_from_ossie: schema and skip_if_present are required
+
+statement error
+SELECT * FROM __sv_compute_create_from_ossie('__TEST_DIR__/ff15_unused.yaml', 'v', '', '', NULL)
+----
+__sv_compute_create_from_ossie: schema and skip_if_present are required
+
+statement error
+SELECT * FROM __sv_compute_create_from_ossie('__TEST_DIR__/ff15_unused.yaml', 'v', '', '', false)
+----
+FROM OSSIE YAML FILE failed
+
 # The guards fire only on NULL: a non-NULL path that does not exist must still
 # reach the file-read stage and keep the `FROM YAML FILE failed: ` prefix that
 # `test/sql/phase53_yaml_file.test` pins, so the new checks did not swallow the

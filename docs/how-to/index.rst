@@ -1,5 +1,5 @@
 .. meta::
-   :description: Goal-oriented guides for standard-SQL queries, view variables, tables defined by a query, CREATE OR ALTER, FACTS, derived metrics, role-playing dimensions, fan trap and multi-grain resolution, ASOF and range relationships, many-to-many relationships, dimension references, data source connectivity, query filtering, metadata annotations, semi-additive metrics, window metrics, LOD expressions, wildcard selection, fact queries, materializations, YAML definitions, and Ossie export
+   :description: Goal-oriented guides for standard-SQL queries, view variables, tables defined by a query, CREATE OR ALTER, FACTS, derived metrics, role-playing dimensions, fan trap and multi-grain resolution, ASOF and range relationships, many-to-many relationships, dimension references, data source connectivity, query filtering, metadata annotations, semi-additive metrics, window metrics, LOD expressions, wildcard selection, fact queries, materializations, YAML definitions, and Ossie export and import
 
 .. _how-to-guides:
 
@@ -41,6 +41,7 @@ Goal-oriented guides for specific tasks with DuckDB Semantic Views.
 - :ref:`howto-materializations` -- Declare materializations that route matching queries to pre-aggregated tables.
 - :ref:`howto-yaml-definitions` -- Import and export semantic view definitions as YAML for version control and migration.
 - :ref:`howto-ossie-export` -- Export a view as an Apache Ossie document for other semantic-layer and BI tools, and check what the reading tool keeps.
+- :ref:`howto-ossie-import` -- Create a view from an Apache Ossie document, written by this extension, Snowflake, dbt or another tool.
 - :ref:`howto-create-or-alter` -- Deploy a view definition repeatedly with ``CREATE OR ALTER``, keeping its creation time, tags and still-valid materializations.
 
 .. toctree::
@@ -67,4 +68,5 @@ Goal-oriented guides for specific tasks with DuckDB Semantic Views.
    materializations
    yaml-definitions
    ossie-export
+   ossie-import
    create-or-alter

@@ -14,6 +14,11 @@
 //!    in the extension entry. An extension key the definition does not have
 //!    fails too.
 //!
+//! 3. **reads back**: `CREATE SEMANTIC VIEW ... FROM OSSIE YAML`'s reader
+//!    (`src/import_ossie.rs`) turns the export into the view it came from,
+//!    as a native YAML load would give it (field for field, the definition
+//!    compared whole), and exporting that again writes the same document.
+//!
 //! The generator varies what the mapping branches on: quoted, mixed-case and
 //! unicode names (stored with their quotes), members on each table referenced
 //! in another case, members with no table (base-table and LOD ones), inline
@@ -25,6 +30,7 @@
 
 use proptest::prelude::*;
 use semantic_views::ident::parse_qualified_identifier_with_quoting;
+use semantic_views::import_ossie::definition_from_ossie;
 use semantic_views::model::{
     AccessModifier, Cardinality, CustomInstructions, Dimension, DistinctRange, Fact, Join,
     Materialization, MaxStaleness, Metric, NonAdditiveDim, NullsOrder, SemanticViewDefinition,
@@ -145,6 +151,26 @@ fn bare(raw: &str) -> String {
         Ok(parts) if parts.len() == 1 => parts[0].0.clone(),
         _ => raw.to_string(),
     }
+}
+
+/// Whether a stored identifier is spelled as the import spells its Ossie
+/// name: bare when that is a plain identifier (letters, digits, `_`, not
+/// starting with a digit, not a keyword DuckDB refuses bare), else
+/// double-quoted. The export keeps the stored spelling of an alias or a
+/// foreign-key column that is not (`"Amount"` for `Amount`), because a
+/// generated relationship name is computed from it.
+fn imports_as_stored(raw: &str) -> bool {
+    let name = bare(raw);
+    let mut chars = name.chars();
+    let plain = chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
+        && !semantic_views::ident::is_refused_as_name(&name);
+    let spelled = if plain {
+        name.clone()
+    } else {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    };
+    spelled == raw
 }
 
 /// The match key of a name: unquoted, ASCII case folded (`DuckDB` folds
@@ -374,6 +400,9 @@ fn check_lossless(
         prop_assert_eq!(d["description"].as_str(), t.comment.as_deref());
         prop_assert_eq!(synonyms_of(d), t.synonyms.clone());
         let mut want = expected_ext(t, TABLE_CORE);
+        if !imports_as_stored(&t.alias) {
+            want.insert("alias".into(), Value::String(t.alias.clone()));
+        }
         if t.definition.is_some() {
             want.insert("query_source".into(), Value::Bool(true));
         }
@@ -649,6 +678,12 @@ fn check_lossless(
             j.ref_columns.clone()
         };
         let mut want = expected_ext(j, JOIN_CORE);
+        if !j.fk_columns.iter().all(|c| imports_as_stored(c)) {
+            want.insert(
+                "fk_columns".into(),
+                serde_json::to_value(&j.fk_columns).unwrap(),
+            );
+        }
         match version {
             OssieVersion::V0_1_1 => {
                 let fk: Vec<String> = j.fk_columns.iter().map(|c| bare(c)).collect();
@@ -1235,4 +1270,539 @@ proptest! {
             yaml
         );
     }
+
+    #[test]
+    fn ossie_011_export_reads_back(def in arb_creatable_def()) {
+        check_round_trip(&def, OssieVersion::V0_1_1)?;
+    }
+
+    #[test]
+    fn ossie_030_export_reads_back(def in arb_creatable_def()) {
+        check_round_trip(&def, OssieVersion::V0_3_0)?;
+    }
+}
+
+/// Export `def` (a view CREATE accepts), import the document, and compare:
+/// the import must be accepted too and, once both are checked as CREATE
+/// checks them, equal `def` as a document load leaves it
+/// (internals stripped, [`SemanticViewDefinition::normalize_loaded`]
+/// applied); and the import's own export must be the document it was read
+/// from.
+fn check_round_trip(
+    def: &SemanticViewDefinition,
+    version: OssieVersion,
+) -> Result<(), TestCaseError> {
+    let mut expected = without_internals(def);
+    expected.normalize_loaded();
+    created(&mut expected)
+        .map_err(|e| TestCaseError::fail(format!("generator built a view CREATE refuses: {e}")))?;
+    let yaml = render_ossie_export("view_ö", def, version).unwrap();
+    let mut imported = definition_from_ossie("view_ö", &yaml)
+        .map_err(|e| TestCaseError::fail(format!("{version:?} import failed: {e}\n{yaml}")))?;
+    let again = render_ossie_export("view_ö", &imported, version).unwrap();
+    prop_assert_eq!(&again, &yaml, "{:?} re-export differs", version);
+    created(&mut imported).map_err(|e| {
+        TestCaseError::fail(format!("{version:?} import refused by CREATE: {e}\n{yaml}"))
+    })?;
+    prop_assert_eq!(
+        canonical(&imported),
+        canonical(&expected),
+        "{:?} import differs from the exported view\n{}",
+        version,
+        yaml
+    );
+    Ok(())
+}
+
+/// CREATE's checks short of binding the members.
+fn created(def: &mut SemanticViewDefinition) -> Result<(), String> {
+    semantic_views::model::validate_ddl_representable(def)?;
+    semantic_views::graph::check_for_create(def).map_err(|e| e.message)
+}
+
+/// `def`'s serde form with each identifier the Ossie core carries (names,
+/// aliases and key columns) as Ossie names it: without quotes; and each
+/// reference to a table alias (`source_table`, a relationship's two sides)
+/// case-folded too. `"Ship To"` and `Ship To`, or `"Amount"` and `Amount`,
+/// are one identifier in `DuckDB`, as are `O` and `o` naming one table, and
+/// Ossie has no way to say which spelling the view was written with: the
+/// import quotes only where a name needs it and names a table as its dataset
+/// does. The members of each kind are sorted by name: Ossie lists fields by
+/// dataset and metrics by dataset then model, so a view whose members of
+/// one kind interleave tables reads back grouped by table. Everything else,
+/// the extension's own keys and the order of tables and relationships (a
+/// generated relationship name depends on its position) included, compares
+/// exactly.
+fn canonical(def: &SemanticViewDefinition) -> Value {
+    fn one(v: &mut Value) {
+        if let Value::String(s) = v {
+            *s = bare(s);
+        }
+    }
+    fn table_ref(v: &mut Value) {
+        if let Value::String(s) = v {
+            *s = key(s);
+        }
+    }
+    fn each(v: &mut Value) {
+        if let Value::Array(a) = v {
+            a.iter_mut().for_each(one);
+        }
+    }
+    let mut v = serde_json::to_value(def).expect("serialize");
+    let Value::Object(view) = &mut v else {
+        unreachable!()
+    };
+    for (list, keys, refs, lists) in [
+        (
+            "tables",
+            &["alias"][..],
+            &[][..],
+            &["pk_columns", "unique_constraints"][..],
+        ),
+        ("dimensions", &["name"][..], &["source_table"][..], &[][..]),
+        ("facts", &["name"][..], &["source_table"][..], &[][..]),
+        ("metrics", &["name"][..], &["source_table"][..], &[][..]),
+        (
+            "joins",
+            &["name"][..],
+            &["from_alias", "table"][..],
+            &["fk_columns", "ref_columns"][..],
+        ),
+    ] {
+        let Some(Value::Array(items)) = view.get_mut(list) else {
+            continue;
+        };
+        if matches!(list, "dimensions" | "facts" | "metrics") {
+            items.sort_by_key(|m| m["name"].as_str().map(key));
+        }
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            for k in keys {
+                if let Some(x) = item.get_mut(*k) {
+                    one(x);
+                }
+            }
+            for k in refs {
+                if let Some(x) = item.get_mut(*k) {
+                    table_ref(x);
+                }
+            }
+            for k in lists {
+                match item.get_mut(*k) {
+                    Some(Value::Array(a)) if a.iter().all(Value::is_array) => {
+                        a.iter_mut().for_each(each);
+                    }
+                    Some(x) => each(x),
+                    None => {}
+                }
+            }
+        }
+    }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Generator of views CREATE accepts (the round trip)
+// ---------------------------------------------------------------------------
+//
+// `arb_def` builds what the export must handle, stored legacy shapes and
+// views CREATE refuses included; an import is CREATE, so the round trip
+// needs views it accepts. This one builds a tree of tables (each table after
+// the first referenced from an earlier one), members on each table, derived
+// metrics over them, and varies what the import reads from the core: alias,
+// member and column spellings (plain, upper case, quoted with a space,
+// unicode, quoted where no quotes are needed), a table referred to in
+// another case, inline query tables, keys, generated and written
+// relationship names, implicit and explicit REFERENCES columns, comments,
+// synonyms, filters, private members and tags.
+
+/// A spelling of `base` in style `style`: plain, upper case, quoted with a
+/// space, unicode, or quoted where no quotes are needed.
+fn spelled(style: u8, base: &str, i: usize) -> String {
+    match style % 5 {
+        0 => format!("{base}{i}"),
+        1 => format!("{}{i}", base.to_ascii_uppercase()),
+        2 => format!("\"{base} {i}\""),
+        3 => format!("{base}_é{i}"),
+        _ => format!("\"{}{i}\"", capitalised(base)),
+    }
+}
+
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+        .unwrap_or_default()
+}
+
+/// How a member or relationship refers to the table `alias`: as written,
+/// or, for a plain ASCII alias, in upper case.
+fn referred(alias: &str, upper: bool) -> String {
+    if upper && alias.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        alias.to_ascii_uppercase()
+    } else {
+        alias.to_string()
+    }
+}
+
+/// Tags with distinct names (CREATE refuses a name twice).
+fn distinct_tags() -> impl Strategy<Value = Vec<Tag>> {
+    arb_tags().prop_map(|mut tags| {
+        let mut seen = std::collections::HashSet::new();
+        tags.retain(|t| seen.insert(t.name.parts().join(".").to_ascii_lowercase()));
+        tags
+    })
+}
+
+#[derive(Debug, Clone)]
+struct RtTable {
+    style: u8,
+    query: bool,
+    pk_style: u8,
+    unique: bool,
+    comment: Option<String>,
+    synonyms: Vec<String>,
+    tags: Vec<Tag>,
+    /// The earlier table referencing this one (ignored for the first).
+    parent: usize,
+    fk_style: u8,
+    explicit_refs: bool,
+    named: Option<u8>,
+    upper_refs: bool,
+    /// An ASOF relationship (an equality column, then the ASOF one).
+    asof: bool,
+}
+
+#[derive(Debug, Clone)]
+struct RtMember {
+    style: u8,
+    upper_ref: bool,
+    comment: Option<String>,
+    synonyms: Vec<String>,
+    tags: Vec<Tag>,
+    flag: bool,
+}
+
+fn arb_rt_table() -> impl Strategy<Value = RtTable> {
+    (
+        (any::<u8>(), any::<bool>(), any::<u8>(), any::<bool>()),
+        (
+            proptest::option::of(arb_text()),
+            proptest::collection::vec(arb_text(), 0..=2),
+            distinct_tags(),
+        ),
+        (
+            any::<usize>(),
+            any::<u8>(),
+            any::<bool>(),
+            proptest::option::of(any::<u8>()),
+            any::<bool>(),
+            prop::bool::weighted(0.2),
+        ),
+    )
+        .prop_map(
+            |(
+                (style, query, pk_style, unique),
+                (comment, synonyms, tags),
+                (parent, fk_style, explicit_refs, named, upper_refs, asof),
+            )| RtTable {
+                style,
+                query,
+                pk_style,
+                unique,
+                comment,
+                synonyms,
+                tags,
+                parent,
+                fk_style,
+                explicit_refs,
+                named,
+                upper_refs,
+                asof,
+            },
+        )
+}
+
+fn arb_rt_member() -> impl Strategy<Value = RtMember> {
+    (
+        any::<u8>(),
+        any::<bool>(),
+        proptest::option::of(arb_text()),
+        proptest::collection::vec(arb_text(), 0..=2),
+        distinct_tags(),
+        any::<bool>(),
+    )
+        .prop_map(
+            |(style, upper_ref, comment, synonyms, tags, flag)| RtMember {
+                style,
+                upper_ref,
+                comment,
+                synonyms,
+                tags,
+                flag,
+            },
+        )
+}
+
+#[allow(clippy::too_many_lines)]
+fn arb_creatable_def() -> impl Strategy<Value = SemanticViewDefinition> {
+    let members = (
+        proptest::collection::vec(arb_rt_member(), 0..=2),
+        proptest::collection::vec(arb_rt_member(), 0..=2),
+        proptest::collection::vec(arb_rt_member(), 0..=2),
+    );
+    (
+        proptest::collection::vec((arb_rt_table(), members), 1..=4),
+        proptest::collection::vec((any::<usize>(), any::<usize>(), arb_rt_member()), 0..=2),
+        (
+            proptest::option::of(arb_text()),
+            proptest::option::of(arb_text()),
+            distinct_tags(),
+        ),
+    )
+        .prop_map(|(tables, derived, (comment, generation, tags))| {
+            let mut def = SemanticViewDefinition::default();
+            let mut table_metrics: Vec<(String, String)> = Vec::new();
+            let mut n = 0usize;
+            let mut next = || {
+                n += 1;
+                n
+            };
+            for (i, (t, (dims, facts, metrics))) in tables.iter().enumerate() {
+                let alias = spelled(t.style, "t", i);
+                let pk = match t.pk_style % 3 {
+                    0 => "id".to_string(),
+                    1 => "\"Id\"".to_string(),
+                    _ => "\"key col\"".to_string(),
+                };
+                def.tables.push(TableRef {
+                    alias: alias.clone(),
+                    table: if t.query {
+                        String::new()
+                    } else {
+                        format!("db.main.tbl{i}")
+                    },
+                    definition: t.query.then(|| format!("SELECT * FROM tbl{i} WHERE v > 0")),
+                    pk_columns: vec![pk.clone()],
+                    unique_constraints: if t.unique {
+                        vec![vec!["code".into(), "\"Sub Code\"".into()]]
+                    } else {
+                        Vec::new()
+                    },
+                    comment: t.comment.clone(),
+                    synonyms: t.synonyms.clone(),
+                    tags: t.tags.clone(),
+                    ..Default::default()
+                });
+                if i > 0 {
+                    let parent = t.parent % i;
+                    let parent_alias = def.tables[parent].alias.clone();
+                    let fk = match t.fk_style % 4 {
+                        0 => format!("t{i}_id"),
+                        1 => format!("\"FK {i}\""),
+                        2 => format!("\"Fk{i}\""),
+                        _ => format!("fkä{i}"),
+                    };
+                    let (fk_columns, ref_columns, asof) = if t.asof {
+                        (
+                            vec![fk, "\"Ordered At\"".to_string()],
+                            vec![pk, "valid_from".to_string()],
+                            Some(1),
+                        )
+                    } else if t.explicit_refs {
+                        (vec![fk], vec![pk], None)
+                    } else {
+                        (vec![fk], Vec::new(), None)
+                    };
+                    def.joins.push(Join {
+                        table: referred(&alias, t.upper_refs),
+                        from_alias: referred(&parent_alias, t.upper_refs),
+                        fk_columns,
+                        ref_columns,
+                        name: t.named.map(|s| spelled(s, "rel", i)),
+                        asof,
+                        ..Default::default()
+                    });
+                }
+                for m in dims {
+                    let k = next();
+                    let r = referred(&alias, m.upper_ref);
+                    def.dimensions.push(Dimension {
+                        name: spelled(m.style, "dim", k),
+                        expr: format!("upper({r}.c{k})"),
+                        source_table: Some(r),
+                        comment: m.comment.clone(),
+                        synonyms: m.synonyms.clone(),
+                        tags: m.tags.clone(),
+                        is_filter: m.flag,
+                        ..Default::default()
+                    });
+                }
+                for m in facts {
+                    let k = next();
+                    let r = referred(&alias, m.upper_ref);
+                    def.facts.push(Fact {
+                        name: spelled(m.style, "fact", k),
+                        expr: format!("{r}.amount * {k}"),
+                        source_table: Some(r),
+                        comment: m.comment.clone(),
+                        synonyms: m.synonyms.clone(),
+                        tags: m.tags.clone(),
+                        access: if m.flag {
+                            AccessModifier::Private
+                        } else {
+                            AccessModifier::Public
+                        },
+                        ..Default::default()
+                    });
+                }
+                for m in metrics {
+                    let k = next();
+                    let r = referred(&alias, m.upper_ref);
+                    let name = spelled(m.style, "met", k);
+                    def.metrics.push(Metric {
+                        name: name.clone(),
+                        expr: if m.flag {
+                            format!("COUNT({r}.id)")
+                        } else {
+                            format!("SUM({r}.amount)")
+                        },
+                        source_table: Some(r.clone()),
+                        comment: m.comment.clone(),
+                        synonyms: m.synonyms.clone(),
+                        tags: m.tags.clone(),
+                        ..Default::default()
+                    });
+                    table_metrics.push((r, name));
+                }
+            }
+            if !table_metrics.is_empty() {
+                for (a, b, m) in &derived {
+                    let k = next();
+                    let (ta, ma) = &table_metrics[a % table_metrics.len()];
+                    let (tb, mb) = &table_metrics[b % table_metrics.len()];
+                    def.metrics.push(Metric {
+                        name: spelled(m.style, "derived", k),
+                        expr: format!("{ta}.{ma} / NULLIF({tb}.{mb}, 0)"),
+                        source_table: None,
+                        comment: m.comment.clone(),
+                        synonyms: m.synonyms.clone(),
+                        tags: m.tags.clone(),
+                        ..Default::default()
+                    });
+                }
+            }
+            // Members of the first table that the view-level ones read.
+            let base = def.tables[0].alias.clone();
+            let on_base = |t: &Option<String>| t.as_deref().is_some_and(|a| key(a) == key(&base));
+            let base_dim = def
+                .dimensions
+                .iter()
+                .find(|d| on_base(&d.source_table))
+                .map(|d| d.name.clone());
+            let base_fact = def
+                .facts
+                .iter()
+                .find(|f| on_base(&f.source_table))
+                .map(|f| f.name.clone());
+            let base_metric = def
+                .metrics
+                .iter()
+                .find(|m| on_base(&m.source_table))
+                .map(|m| m.name.clone());
+            if let (Some(dim), Some(met), Some((w, _, m))) = (
+                &base_dim,
+                &base_metric,
+                derived.first().filter(|(w, _, _)| w % 3 == 0),
+            ) {
+                // A window metric over a metric of the first table.
+                let k = next() + w % 2;
+                def.metrics.push(Metric {
+                    name: spelled(m.style, "win", k),
+                    source_table: Some(base.clone()),
+                    expr: format!("AVG({met}) OVER (PARTITION BY EXCLUDING {dim} ORDER BY {dim})"),
+                    window_spec: Some(WindowSpec {
+                        window_function: "AVG".into(),
+                        inner_metric: met.clone(),
+                        extra_args: Vec::new(),
+                        excluding_dims: vec![dim.clone()],
+                        partition_dims: Vec::new(),
+                        order_by: vec![WindowOrderBy {
+                            expr: dim.clone(),
+                            order: SortOrder::Asc,
+                            nulls: NullsOrder::Last,
+                        }],
+                        frame_clause: None,
+                    }),
+                    ..Default::default()
+                });
+            }
+            if let (Some(dim), Some(fact), Some((_, l, m))) = (
+                &base_dim,
+                &base_fact,
+                derived.last().filter(|(_, l, _)| l % 2 == 0),
+            ) {
+                // An LOD metric: on no table.
+                let k = next() + l % 2;
+                def.metrics.push(Metric {
+                    name: spelled(m.style, "lod", k),
+                    expr: format!("AVG(SUM({base}.{fact}) FIXED DIMENSIONS ({base}.{dim}))"),
+                    ..Default::default()
+                });
+            }
+            if let (Some(dim), Some(i)) = (
+                &base_dim,
+                def.metrics.iter().position(|m| on_base(&m.source_table)),
+            ) {
+                // A semi-additive table metric.
+                if derived.len() == 1 {
+                    def.metrics[i].non_additive_by = vec![NonAdditiveDim {
+                        dimension: dim.clone(),
+                        order: SortOrder::Desc,
+                        nulls: NullsOrder::First,
+                    }];
+                }
+            }
+            // A table metric aggregating a fact of a table its table
+            // references (0.3.0 writes it on the model, naming its table).
+            if derived.len() == 2 {
+                for j in def.joins.clone() {
+                    let fact = def
+                        .facts
+                        .iter()
+                        .find(|f| {
+                            f.source_table
+                                .as_deref()
+                                .is_some_and(|a| key(a) == key(&j.table))
+                        })
+                        .map(|f| f.name.clone());
+                    if let Some(fact) = fact {
+                        let k = next();
+                        def.metrics.push(Metric {
+                            name: format!("moved{k}"),
+                            expr: format!("SUM({}.{fact})", j.table),
+                            source_table: Some(j.from_alias.clone()),
+                            ..Default::default()
+                        });
+                        break;
+                    }
+                }
+            }
+            if def.dimensions.is_empty() && def.metrics.is_empty() {
+                let alias = def.tables[0].alias.clone();
+                def.dimensions.push(Dimension {
+                    name: "fallback_dim".into(),
+                    expr: format!("{alias}.region"),
+                    source_table: Some(alias),
+                    ..Default::default()
+                });
+            }
+            def.comment = comment;
+            def.module_custom_instructions = CustomInstructions {
+                sql_generation: generation,
+                ..Default::default()
+            };
+            def.tags = tags;
+            def
+        })
 }
