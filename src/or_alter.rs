@@ -93,10 +93,13 @@ pub fn merge(
         &table_keys(old),
         |t| &mut t.tags,
     );
-    // A member is its table's member of its name: two tables may each hold
-    // one of a name (`expand::shared_names`).
-    let (new_dims, new_facts, new_metrics) = member_keys(&new);
-    let (old_dims, old_facts, old_metrics) = member_keys(old);
+    // A member of a name two tables hold, in either view, is its table's
+    // member of that name (`expand::shared_names`); any other member is
+    // matched by its name alone, so moving it to another table keeps its tags.
+    let mut shared = shared_member_names(&new);
+    shared.extend(shared_member_names(old));
+    let (new_dims, new_facts, new_metrics) = member_keys(&new, &shared);
+    let (old_dims, old_facts, old_metrics) = member_keys(old, &shared);
     keep_tags(
         &mut new.dimensions,
         &new_dims,
@@ -152,18 +155,46 @@ fn resolves_alike(old: &SemanticViewDefinition, new: &SemanticViewDefinition) ->
     same(old_db, new_db) && same(old_schema, new_schema)
 }
 
-/// Each dimension's, fact's and metric's key: its table (as
+/// The names, as `DuckDB` matches them, that members of more than one table
+/// hold in `def` (tables as `expand::members_with_tables` gives them).
+fn shared_member_names(def: &SemanticViewDefinition) -> std::collections::HashSet<String> {
+    let mut tables: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    let mut shared = std::collections::HashSet::new();
+    for (name, table, _) in crate::expand::members_with_tables(def) {
+        let name = normalize_ident_part(name);
+        let table = table.map(normalize_ident_part);
+        match tables.get(&name) {
+            Some(seen) if *seen != table => {
+                shared.insert(name);
+            }
+            Some(_) => {}
+            None => {
+                tables.insert(name, table);
+            }
+        }
+    }
+    shared
+}
+
+/// Each dimension's, fact's and metric's key, as `DuckDB` matches names: its
+/// name, and for a name in `shared` also its table (as
 /// `expand::members_with_tables` gives it, the first table for a dimension or
-/// fact declared without one) and its name, each as `DuckDB` matches names.
-fn member_keys(def: &SemanticViewDefinition) -> (Vec<String>, Vec<String>, Vec<String>) {
+/// fact declared without one).
+fn member_keys(
+    def: &SemanticViewDefinition,
+    shared: &std::collections::HashSet<String>,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut keys: Vec<String> = crate::expand::members_with_tables(def)
         .into_iter()
         .map(|(name, table, _)| {
-            format!(
-                "{}\u{0}{}",
-                table.map_or_else(String::new, normalize_ident_part),
-                normalize_ident_part(name)
-            )
+            let name = normalize_ident_part(name);
+            let table = if shared.contains(&name) {
+                table.map_or_else(String::new, normalize_ident_part)
+            } else {
+                String::new()
+            };
+            format!("{table}\u{0}{name}")
         })
         .collect();
     let metrics = keys.split_off(def.dimensions.len() + def.facts.len());
@@ -419,6 +450,56 @@ mod tests {
         let got = merge("v", def(body), Some(&old));
         assert_eq!(got.dimensions[0].tags, vec![tag("pii", "no")]);
         assert_eq!(got.dimensions[1].tags, vec![tag("pii", "yes")]);
+    }
+
+    /// A name on one table, in the old view and the new, keeps its tags by
+    /// name alone, as before shared names: moving it to another table keeps
+    /// them, and so does reordering TABLES under a member declared without one
+    /// (the next test).
+    #[test]
+    fn an_unshared_member_keeps_its_tags_when_its_table_changes() {
+        let tables = "TABLES (o AS orders PRIMARY KEY (id), c AS customers PRIMARY KEY (id)) \
+            RELATIONSHIPS (oc AS o(cust_id) REFERENCES c)";
+        let mut old = def(&format!("{tables} DIMENSIONS (o.region AS o.region)"));
+        old.dimensions[0].tags = vec![tag("owner", "ops")];
+        let got = merge(
+            "v",
+            def(&format!("{tables} DIMENSIONS (c.region AS c.region)")),
+            Some(&old),
+        );
+        assert_eq!(got.dimensions[0].tags, vec![tag("owner", "ops")]);
+    }
+
+    #[test]
+    fn an_unshared_member_without_a_table_keeps_its_tags_when_tables_reorder() {
+        let tables = "TABLES (o AS orders PRIMARY KEY (id), c AS customers PRIMARY KEY (id)) \
+            RELATIONSHIPS (oc AS o(cust_id) REFERENCES c)";
+        let mut old = def(&format!("{tables} DIMENSIONS (o.region AS o.region)"));
+        old.dimensions[0].tags = vec![tag("owner", "ops")];
+        let mut new = def(&format!("{tables} DIMENSIONS (o.region AS o.region)"));
+        new.dimensions[0].source_table = None;
+        new.tables.reverse();
+        let got = merge("v", new, Some(&old));
+        assert_eq!(got.dimensions[0].tags, vec![tag("owner", "ops")]);
+    }
+
+    /// When the new view shares a name the old one held once, the old
+    /// member's tags stay with its own table's member only.
+    #[test]
+    fn a_name_that_becomes_shared_keeps_its_tags_on_its_own_table() {
+        let tables = "TABLES (o AS orders PRIMARY KEY (id), c AS customers PRIMARY KEY (id)) \
+            RELATIONSHIPS (oc AS o(cust_id) REFERENCES c)";
+        let mut old = def(&format!("{tables} DIMENSIONS (o.region AS o.region)"));
+        old.dimensions[0].tags = vec![tag("owner", "ops")];
+        let got = merge(
+            "v",
+            def(&format!(
+                "{tables} DIMENSIONS (c.region AS c.region, o.region AS o.region)"
+            )),
+            Some(&old),
+        );
+        assert_eq!(got.dimensions[0].tags, vec![]);
+        assert_eq!(got.dimensions[1].tags, vec![tag("owner", "ops")]);
     }
 
     #[test]

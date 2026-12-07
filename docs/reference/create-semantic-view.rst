@@ -374,7 +374,7 @@ A clause or property the statement leaves out is unset. With no ``COMMENT``, the
 What the statement can't state is kept:
 
 - **The creation time.** ``created_on`` in :ref:`SHOW SEMANTIC VIEWS <ref-show-semantic-views>` stays the original one.
-- **Tags.** The view's own tags, and the tags of each table, fact, dimension and metric the statement keeps by name, carry over. Change them with :ref:`ALTER SEMANTIC VIEW ... SET TAG <ref-alter-semantic-view>`, or give every tag anew with ``CREATE OR REPLACE``.
+- **Tags.** The view's own tags, and the tags of each table, fact, dimension and metric the statement keeps by name, carry over. A member whose name is on more than one table, in the view or in the statement, is matched by its table and its name (see :ref:`member names <ref-create-member-names>`). Change them with :ref:`ALTER SEMANTIC VIEW ... SET TAG <ref-alter-semantic-view>`, or give every tag anew with ``CREATE OR REPLACE``.
 - **Materializations**, when the statement has no ``MATERIALIZATIONS`` clause. A materialization is kept while the change leaves the query it answers the same, and dropped when it changes a member the materialization covers, or anything such a member reads (a fact, a table, a variable's default). A query never reads a table whose numbers the change made stale. A ``MATERIALIZATIONS`` clause in the statement replaces the view's materializations with the ones it lists.
 
 Snowflake's ``CREATE OR ALTER`` grammar has no ``IF NOT EXISTS``, ``COPY GRANTS`` or tags, so all three are refused here:
