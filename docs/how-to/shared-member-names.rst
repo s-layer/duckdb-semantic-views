@@ -42,7 +42,7 @@ Declare the Same Name on Two Tables
 Prefix each member with its table, as usual. ``o.region`` and ``c.region`` are two dimensions, and ``o.cnt`` and ``c.cnt`` two metrics:
 
 .. code-block:: sql
-   :emphasize-lines: 9-10,13-14
+   :emphasize-lines: 8-9,12-13
 
    CREATE SEMANTIC VIEW sales
    TABLES (
