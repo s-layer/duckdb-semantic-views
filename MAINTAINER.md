@@ -110,9 +110,11 @@ src/
 │   │                          #   prepared-statement parameter in any member (TECH-DEBT #95)
 │   ├── member_refs.rs         #   CREATE-time scoping: a member expression may name a column of
 │   │                          #   its own table or a declared fact/metric (a dimension also another
-│   │                          #   table's dimension), never a raw column of another table (PAR-3)
-│   ├── dim_refs.rs            #   a dimension written as another table's dimension (Phase 8.2): finds
-│   │                          #   the references, refuses a child's, a two-path table's and cycles
+│   │                          #   table's dimension; a fact or metric too, TECH-DEBT #116), never a
+│   │                          #   raw column of another table (PAR-3)
+│   ├── dim_refs.rs            #   dimension references in member expressions (Phase 8.2, TECH-DEBT #116):
+│   │                          #   another table's or the member's own table's, from any member; refuses a
+│   │                          #   child's, a two-path table's, a bare foreign name and member cycles
 │   ├── lod.rs                 #   LOD expressions (Phase 8.5): finds the FIXED DIMENSIONS clauses in
 │   │                          #   facts, dimensions and metrics, resolves each one's table and keys,
 │   │                          #   and the CREATE-time rules Snowflake applies (`validate_lod`)
@@ -131,7 +133,9 @@ src/
 │   │                          #   table-scoped internal names (`"o.region"`) and every reference with
 │   │                          #   them, first in `expand()`, CREATE's checks, member typing and the
 │   │                          #   query bind; a bare shared name in a query or derived metric is
-│   │                          #   ambiguous; `SharedNames::display` names the output column back
+│   │                          #   ambiguous; `SharedNames::display` names the output column back, and
+│   │                          #   `SharedNames::relabel` an error's member names; tests in
+│   │                          #   tests_shared_names.rs, member-expression names in tests_member_refs.rs
 │   ├── window.rs              #   window metrics: expands the query without them (each window's inner
 │   │                          #   metric added) as `__sv_agg`, then computes the windows over its rows
 │   ├── many_to_many.rs        #   direct many-to-many relationships (Phase 8.4): each is read through a
@@ -156,8 +160,9 @@ src/
 │   │                          #   a query no `USING` picks a path for, and gives per_grain the path one picks
 │   ├── dims_for_metric.rs     #   which dimensions SHOW SEMANTIC DIMENSIONS ... FOR METRIC lists (those a query
 │   │                          #   of the metric grouped by each answers); the ddl dispatcher calls it
-│   ├── dim_refs.rs            #   lowers each dimension reference to a private fact twin on the referenced
-│   │                          #   table, so the fact machinery joins, inlines and guards it (Phase 8.2)
+│   ├── dim_refs.rs            #   lowers each dimension reference (from a dimension, fact or metric) to a
+│   │                          #   private fact twin on the dimension's table, so the fact machinery joins,
+│   │                          #   inlines and guards it (Phase 8.2, TECH-DEBT #116)
 │   ├── bare_columns.rs        #   a bare column is its member's own table's (TECH-DEBT #83): qualifies it from
 │   │                          #   the column lists CREATE records (`table_columns`), and refuses at CREATE a
 │   │                          #   bare column only another table has (`ddl::read_ffi::check_create_members`)

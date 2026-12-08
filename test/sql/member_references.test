@@ -1,0 +1,350 @@
+# Names inside member expressions (Snowflake parity, TECH-DEBT #116; fixture
+# and results in _notes/names/snowflake-refs-*). In a dimension, fact or
+# metric, a name of the member's own table's dimension or fact, bare or
+# written with the table, reads that member rather than a column of that
+# name; a member's own name in its own expression is its column, and any
+# other cycle is refused. A member may read another table's dimension written
+# with that table, when it reaches that table many-to-one.
+#
+# Every dimension here differs from the column it is named after ('X', 'T',
+# UPPER(...)), so each answer shows which one was read.
+
+require semantic_views
+
+statement ok
+CREATE TABLE rf_customers (id INTEGER, region VARCHAR, tier VARCHAR, name VARCHAR);
+
+statement ok
+INSERT INTO rf_customers VALUES (1, 'north', 'gold', 'Acme'), (2, 'south', 'silver', 'Globex'), (3, 'north', 'gold', 'Initech');
+
+statement ok
+CREATE TABLE rf_orders (order_id INTEGER, customer_id INTEGER, amount INTEGER, region VARCHAR, status VARCHAR, created_at DATE);
+
+statement ok
+INSERT INTO rf_orders VALUES (10, 1, 100, 'east', 'paid', '2024-01-05'), (11, 2, 50, 'east', 'open', '2024-02-01'), (12, 3, 30, 'west', 'paid', '2024-02-03');
+
+# ========================================
+# A metric reads its own table's dimension (fixture M1-M4).
+# ========================================
+
+statement ok
+CREATE SEMANTIC VIEW rf_m1 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id))
+  DIMENSIONS (o.region AS 'X')
+  METRICS (o.max_region AS MAX(region), o.regions AS COUNT(DISTINCT region));
+
+query TI
+SELECT * FROM semantic_view('rf_m1', metrics := ['max_region', 'regions']);
+----
+X	1
+
+statement ok
+CREATE SEMANTIC VIEW rf_m2 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id))
+  DIMENSIONS (o.region AS 'X')
+  METRICS (o.max_region AS MAX(o.region), o.regions AS COUNT(DISTINCT o.region));
+
+query TI
+SELECT * FROM semantic_view('rf_m2', metrics := ['max_region', 'regions']);
+----
+X	1
+
+# A dimension that is no column of the table.
+statement ok
+CREATE SEMANTIC VIEW rf_m3 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id))
+  DIMENSIONS (o.ship_region AS 'X')
+  METRICS (o.max_ship AS MAX(ship_region), o.ships AS COUNT(DISTINCT o.ship_region));
+
+query TI
+SELECT * FROM semantic_view('rf_m3', metrics := ['max_ship', 'ships']);
+----
+X	1
+
+query TTI
+SELECT * FROM semantic_view('rf_m1', dimensions := ['o.region'], metrics := ['max_region', 'regions']);
+----
+X	X	1
+
+# SHOW types the metric from the dimension it reads (fixture Z1).
+query TTTTTTTT rowsort
+SHOW SEMANTIC METRICS IN rf_m1;
+----
+memory	main	rf_m1	o	max_region	VARCHAR	[]	(empty)
+memory	main	rf_m1	o	regions	BIGINT	[]	(empty)
+
+# ========================================
+# A fact reads its own table's dimension (fixture F1, F2).
+# ========================================
+
+statement ok
+CREATE SEMANTIC VIEW rf_f1 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id))
+  FACTS (o.region_len AS LENGTH(region))
+  DIMENSIONS (o.region AS 'XY')
+  METRICS (o.total_len AS SUM(region_len));
+
+query I
+SELECT * FROM semantic_view('rf_f1', metrics := ['total_len']);
+----
+6
+
+statement ok
+CREATE SEMANTIC VIEW rf_f2 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id))
+  FACTS (o.region_len AS LENGTH(o.region))
+  DIMENSIONS (o.region AS 'XY')
+  METRICS (o.total_len AS SUM(region_len));
+
+query I
+SELECT * FROM semantic_view('rf_f2', metrics := ['total_len']);
+----
+6
+
+# ========================================
+# Dimensions read each other (fixture D1-D4).
+# ========================================
+
+# A dimension's own name in its own expression is its column; another
+# dimension's expression reads the dimension.
+statement ok
+CREATE SEMANTIC VIEW rf_d1 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id))
+  DIMENSIONS (o.region AS UPPER(o.region), o.label AS o.region || '!')
+  METRICS (o.n AS COUNT(*));
+
+query TTI
+SELECT * FROM semantic_view('rf_d1', dimensions := ['o.region', 'o.label'], metrics := ['n']) ORDER BY 1;
+----
+EAST	EAST!	2
+WEST	WEST!	1
+
+# Two dimensions that read each other are a cycle (Snowflake's 010224).
+statement error
+CREATE SEMANTIC VIEW rf_d2 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id))
+  DIMENSIONS (o.region AS status, o.status AS region)
+  METRICS (o.n AS COUNT(*));
+----
+cycle
+
+# A chain: label reads code, code reads region, region reads its column;
+# status is a column, no member.
+statement ok
+CREATE SEMANTIC VIEW rf_d3 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id))
+  DIMENSIONS (o.region AS UPPER(region), o.code AS LEFT(region, 1), o.label AS code || '-' || status)
+  METRICS (o.n AS COUNT(*));
+
+query TI
+SELECT * FROM semantic_view('rf_d3', dimensions := ['o.label'], metrics := ['n']) ORDER BY 1;
+----
+E-open	1
+E-paid	1
+W-paid	1
+
+# Control: a fact of the table was always read as the fact.
+statement ok
+CREATE SEMANTIC VIEW rf_d4 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id))
+  FACTS (o.amount AS amount * 10)
+  DIMENSIONS (o.big AS amount > 400)
+  METRICS (o.n AS COUNT(*));
+
+query TI
+SELECT * FROM semantic_view('rf_d4', dimensions := ['o.big'], metrics := ['n']) ORDER BY 1;
+----
+false	1
+true	2
+
+# ========================================
+# A member reads another table's dimension (fixture X1-X7).
+# ========================================
+
+statement ok
+CREATE SEMANTIC VIEW rf_x1 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id), c AS rf_customers PRIMARY KEY (id))
+  RELATIONSHIPS (orders_to_customers AS o (customer_id) REFERENCES c)
+  DIMENSIONS (c.tier AS 'T')
+  METRICS (o.tiers AS COUNT(DISTINCT c.tier), o.max_tier AS MAX(c.tier));
+
+query IT
+SELECT * FROM semantic_view('rf_x1', metrics := ['tiers', 'max_tier']);
+----
+1	T
+
+query TIT
+SELECT * FROM semantic_view('rf_x1', dimensions := ['c.tier'], metrics := ['tiers', 'max_tier']);
+----
+T	1	T
+
+# Another table's member is never read bare (Snowflake's 000904).
+statement error
+CREATE SEMANTIC VIEW rf_x2 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id), c AS rf_customers PRIMARY KEY (id))
+  RELATIONSHIPS (orders_to_customers AS o (customer_id) REFERENCES c)
+  DIMENSIONS (c.tier AS 'T')
+  METRICS (o.tiers AS COUNT(DISTINCT tier));
+----
+tier
+
+# A metric on the one side reading a many-side dimension (Snowflake's 010219).
+statement error
+CREATE SEMANTIC VIEW rf_x3 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id), c AS rf_customers PRIMARY KEY (id))
+  RELATIONSHIPS (orders_to_customers AS o (customer_id) REFERENCES c)
+  DIMENSIONS (o.region AS UPPER(region))
+  METRICS (c.order_regions AS COUNT(DISTINCT o.region));
+----
+does not reach table 'o'
+
+# Another table's column that is no member (Snowflake's 000904).
+statement error
+CREATE SEMANTIC VIEW rf_x4 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id), c AS rf_customers PRIMARY KEY (id))
+  RELATIONSHIPS (orders_to_customers AS o (customer_id) REFERENCES c)
+  DIMENSIONS (c.tier AS 'T')
+  METRICS (o.names AS COUNT(DISTINCT c.name));
+----
+c.name
+
+statement ok
+CREATE SEMANTIC VIEW rf_x5 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id), c AS rf_customers PRIMARY KEY (id))
+  RELATIONSHIPS (orders_to_customers AS o (customer_id) REFERENCES c)
+  DIMENSIONS (c.bonus AS 1)
+  METRICS (o.total AS SUM(o.amount + c.bonus));
+
+query I
+SELECT * FROM semantic_view('rf_x5', metrics := ['total']);
+----
+183
+
+statement ok
+CREATE SEMANTIC VIEW rf_x6 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id), c AS rf_customers PRIMARY KEY (id))
+  RELATIONSHIPS (orders_to_customers AS o (customer_id) REFERENCES c)
+  DIMENSIONS (c.tier AS 'T', o.cust_tier AS c.tier)
+  METRICS (o.n AS COUNT(*));
+
+query TI
+SELECT * FROM semantic_view('rf_x6', dimensions := ['o.cust_tier'], metrics := ['n']);
+----
+T	3
+
+statement ok
+CREATE SEMANTIC VIEW rf_x7 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id), c AS rf_customers PRIMARY KEY (id))
+  RELATIONSHIPS (orders_to_customers AS o (customer_id) REFERENCES c)
+  FACTS (o.tier_len AS LENGTH(c.tier))
+  DIMENSIONS (c.tier AS 'T')
+  METRICS (o.total_len AS SUM(tier_len));
+
+query I
+SELECT * FROM semantic_view('rf_x7', metrics := ['total_len']);
+----
+3
+
+# GET_DDL writes the metric as declared (fixture Z2).
+query I
+SELECT contains(GET_DDL('SEMANTIC_VIEW', 'rf_x1'), 'COUNT(DISTINCT c.tier)');
+----
+true
+
+# ========================================
+# Window and semi-additive name lists name members (fixture W1-W3).
+# ========================================
+
+# PARTITION BY region names the dimension ('X', one partition), which the
+# query must then request (Snowflake's 010277).
+statement ok
+CREATE SEMANTIC VIEW rf_w1 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id))
+  DIMENSIONS (o.region AS 'X', o.created_at AS created_at)
+  METRICS (
+    o.total AS SUM(amount),
+    o.running AS SUM(o.total) OVER (PARTITION BY region ORDER BY created_at)
+  );
+
+statement error
+SELECT * FROM semantic_view('rf_w1', dimensions := ['o.created_at'], metrics := ['running']);
+----
+requires dimension 'region' to be included in the query
+
+query TTI
+SELECT * FROM semantic_view('rf_w1', dimensions := ['o.region', 'o.created_at'], metrics := ['running']) ORDER BY 1, 2;
+----
+X	2024-01-05	100
+X	2024-02-01	150
+X	2024-02-03	180
+
+statement ok
+CREATE SEMANTIC VIEW rf_w3 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id))
+  DIMENSIONS (o.region AS 'X', o.created_at AS created_at)
+  METRICS (
+    o.total AS SUM(amount),
+    o.running AS SUM(o.total) OVER (PARTITION BY EXCLUDING created_at ORDER BY created_at)
+  );
+
+query TTI
+SELECT * FROM semantic_view('rf_w3', dimensions := ['o.region', 'o.created_at'], metrics := ['running']) ORDER BY 1, 2;
+----
+X	2024-01-05	100
+X	2024-02-01	150
+X	2024-02-03	180
+
+# Every row's date is the dimension's, so every row is the latest.
+statement ok
+CREATE SEMANTIC VIEW rf_w2 AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id))
+  DIMENSIONS (o.created_at AS DATE '2024-01-01')
+  METRICS (o.latest NON ADDITIVE BY (created_at DESC NULLS LAST) AS SUM(amount));
+
+query I
+SELECT * FROM semantic_view('rf_w2', metrics := ['latest']);
+----
+180
+
+# ========================================
+# A member's internal name names no member (PR #400 review).
+# ========================================
+
+statement ok
+CREATE SEMANTIC VIEW rf_shared AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id), c AS rf_customers PRIMARY KEY (id))
+  RELATIONSHIPS (orders_to_customers AS o (customer_id) REFERENCES c)
+  DIMENSIONS (o.region AS region, c.region AS region)
+  METRICS (o.n AS COUNT(*), c.n AS COUNT(*));
+
+query TI rowsort
+SELECT * FROM semantic_view('rf_shared', dimensions := ['o.region'], metrics := ['o.n']);
+----
+east	2
+west	1
+
+statement error
+SELECT * FROM semantic_view('rf_shared', dimensions := ['"o.region"'], metrics := ['o.n']);
+----
+'"o.region"', which names no member; name the member with its table: o.region
+
+statement error
+SELECT * FROM semantic_view('rf_shared', dimensions := ['o.region'], metrics := ['"c.n"']);
+----
+'"c.n"', which names no member; name the member with its table: c.n
+
+statement error
+SELECT * FROM semantic_view('rf_shared', dimensions := ['o.region'], metrics := ['o.n'], where_clause := '"c.region" = ''north''');
+----
+which names no member
+
+statement error
+SHOW SEMANTIC DIMENSIONS IN rf_shared FOR METRIC "o.n";
+----
+which names no member
+
+# An error lists a shared member with its table, not by its internal name.
+statement error
+SELECT * FROM semantic_view('rf_shared', dimensions := ['regoin'], metrics := ['o.n']);
+----
+Available: [o.region, c.region]

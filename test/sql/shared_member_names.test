@@ -2,8 +2,8 @@
 # results in _notes/names/). Snowflake scopes a dimension, fact or metric name
 # to its logical table: two tables may each hold a `region`, a query names one
 # with its table (`o.region`), and a bare `region` is ambiguous (010242). A
-# table's own expressions read a bare fact or metric name as that table's
-# member; a dimension's name there is still the column (TECH-DEBT #116).
+# table's own expressions read a bare member name as that table's member
+# (member_references.test).
 # Output columns take the declared name, the later of two the suffix `_2`.
 #
 # The numbers differ by table (orders ship to one region, customers live in
@@ -151,8 +151,7 @@ SELECT region, AGG(o.cnt) FROM sm GROUP BY region;
 ambiguous name 'region'
 
 # ========================================
-# Each table's expressions read their own member (fixture M1; R4's
-# dimension case is TECH-DEBT #116).
+# Each table's expressions read their own member (fixture M1, R4).
 # ========================================
 
 query TI rowsort

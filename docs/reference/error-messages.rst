@@ -337,6 +337,15 @@ Ambiguous name
 
 **Fix:** Name the member with its table, as the message suggests: ``dimensions := ['o.region']``, ``WHERE c.region = 'EU'``, ``METRICS o.total / c.customer_count``. When a query reads both, the second column is named ``region_2``; give either an alias with ``AS`` to name it yourself.
 
+.. code-block:: text
+
+   semantic view '<view>': '"<alias>.<name>"', which names no member; name the
+   member with its table: <alias>.<name>
+
+**Cause:** A query or a member expression writes a table and a member name as one quoted identifier, ``"o.region"``, where two tables share the name. That spelling names no member (and no column).
+
+**Fix:** Write the table and the name as two parts, ``o.region`` or ``"o"."region"``.
+
 
 .. _ref-err-member-bind:
 
@@ -665,7 +674,7 @@ The same message is raised for a dimension or metric expression, with ``fact`` r
 
 **Cause:** A fact, dimension, or metric expression names a raw column of a different logical table.
 
-**Fix:** Define a fact on the other table and reference that fact by name. See :ref:`howto-facts`.
+**Fix:** Define a fact or a dimension on the other table and reference it by name (``<alias>.<name>``). See :ref:`howto-facts` and :ref:`dimension references <ref-create-dimension-references>`.
 
 .. _ref-err-dimension-reference:
 
@@ -692,14 +701,31 @@ Dimension reference to a table not reached by one path
 
 .. code-block:: text
 
-   dimension '<name>' references itself through other dimensions' references; a
-   dimension reference cannot form a cycle.
+   members read each other in a cycle: <table>.<name> -> <table>.<name>. A
+   member's expression cannot read itself through other members, as in
+   Snowflake (010224); only a member's own name in its own expression is a
+   column rather than the member.
 
-**Cause:** A dimension is written as a dimension of another table (see :ref:`dimension references <ref-create-dimension-references>`), and that table is not one the dimension's own table references (it is a child table, or unrelated), or it is reached two ways, such as a role-played table, or the references lead back to the dimension.
+**Cause:** A dimension, fact or metric is written as a dimension of another table (see :ref:`dimension references <ref-create-dimension-references>`), and that table is not one the member's own table references (it is a child table, or unrelated), or it is reached two ways, such as a role-played table. Or members read each other in a circle: ``o.region AS status, o.status AS region`` reads the ``status`` dimension in ``region`` and the ``region`` dimension in ``status`` (see :ref:`own-table dimensions <ref-create-own-dimensions>`).
 
-**Fix:** Reference a dimension of a table the dimension's table references along one chain of relationships. For a child table's value, define a metric there instead; for a role-played table, define one dimension per role on the table that references it, each over a fact that names its role's relationship.
+**Fix:** Reference a dimension of a table the member's table references along one chain of relationships. For a child table's value, define a metric there instead; for a role-played table, define one dimension per role on the table that references it, each over a fact that names its role's relationship. To break a cycle, have one of the members read the column it needs: its own name in its own expression is the column, or define a fact over the column under another name.
 
-A fact holding a window function can reference another table's dimension too (``SUM(revenue) OVER (PARTITION BY st.region)``), and is refused the same way, with ``fact`` in place of ``dimension``.
+The first two messages are raised for a fact or a metric too, with ``fact`` or ``metric`` in place of ``dimension``.
+
+.. versionchanged:: 0.22.0
+
+   Facts and metrics may reference another table's dimension, and a cycle through a table's own dimensions and facts is refused with the third message.
+
+.. code-block:: text
+
+   metric '<own>.<name>' reads '<name>', which is no column or member of table
+   '<own>' but a dimension of table '<table>'. As in Snowflake, a bare name is
+   read on the member's own table; write another table's dimension with its
+   table: '<table>.<name>'.
+
+**Cause:** A dimension, fact or metric names another table's dimension without its table (Snowflake's 000904). A bare name is read on the member's own table only.
+
+**Fix:** Write the dimension with its table, as the message suggests.
 
 .. _ref-err-window-member:
 

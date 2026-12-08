@@ -185,3 +185,4 @@ test/sql/dotted_member_names.test
 test/sql/ossie_export.test
 test/sql/ossie_import.test
 test/sql/shared_member_names.test
+test/sql/member_references.test
