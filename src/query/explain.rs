@@ -206,7 +206,7 @@ unsafe fn explain_semantic_view_bind_body(
     // internal names, and the request names them so (`expand::shared_names`):
     // everything below sees one name per member.
     let ambiguous = |detail| {
-        QueryError::from(crate::expand::ExpandError::AmbiguousName {
+        QueryError::from(crate::expand::ExpandError::MemberName {
             view_name: view_name.clone(),
             detail,
         })
@@ -218,6 +218,12 @@ unsafe fn explain_semantic_view_bind_body(
             .map_err(ambiguous)?
             .into_owned(),
         None => def,
+    };
+    // An error about the lowered view names a shared member as a statement
+    // does (`o.region`), not by its internal name.
+    let relabel = |message: String| match &shared {
+        Some(shared) => shared.relabel(&message),
+        None => message,
     };
 
     // `$1`, `$2`, ... in the predicate are the values of `params`, which the
@@ -267,8 +273,8 @@ unsafe fn explain_semantic_view_bind_body(
     // that `o.*` takes in no expression item.
     let lowered =
         lower_expression_items(&view_name, &def, items, &substitution).map_err(|e| match e {
-            ItemError::Invalid(detail) => invalid(detail),
-            ItemError::Expand(e) => QueryError::from(*e).to_string(),
+            ItemError::Invalid(detail) => relabel(invalid(detail)),
+            ItemError::Expand(e) => relabel(QueryError::from(*e).to_string()),
         })?;
     let items = &lowered.items;
     let stored = &def;
@@ -340,9 +346,12 @@ unsafe fn explain_semantic_view_bind_body(
     };
     let expanded_sql = expand(&view_name, def, &req)
         .map(|sql| lowered.with_ctes(&sql))
-        .map_err(|e| lowered.relabel(&QueryError::from(lowered.for_request(e)).to_string()))?;
-    let column_names = crate::expand::output_column_names(&view_name, def, &req)
-        .map_err(|e| lowered.relabel(&QueryError::from(lowered.for_request(e)).to_string()))?;
+        .map_err(|e| {
+            relabel(lowered.relabel(&QueryError::from(lowered.for_request(e)).to_string()))
+        })?;
+    let column_names = crate::expand::output_column_names(&view_name, def, &req).map_err(|e| {
+        relabel(lowered.relabel(&QueryError::from(lowered.for_request(e)).to_string()))
+    })?;
     let mut display: Vec<String> = column_names
         .iter()
         .map(|c| {

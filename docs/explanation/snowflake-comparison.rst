@@ -54,9 +54,12 @@ Concept Mapping
    * - Dimensions
      - ``DIMENSIONS`` clause
      - ``DIMENSIONS`` clause
-   * - A dimension written as another table's dimension
+   * - A dimension, fact or metric written over another table's dimension
      - ``customer.d_region AS region.d_region_name``, in the DDL only
      - The same form, in the DDL and in YAML (see :ref:`dimension references <ref-create-dimension-references>`)
+   * - A member expression naming a dimension of its own table
+     - Reads the dimension, not the column of that name
+     - The same (see :ref:`own-table dimensions <ref-create-own-dimensions>`)
    * - Metrics (measures)
      - ``METRICS`` clause
      - ``METRICS`` clause

@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 
 use crate::errors::ParseError;
-use crate::expr_tokens::{has_window_call, scan_references};
+use crate::expr_tokens::scan_references;
 use crate::ident::normalize_ident_part;
 use crate::model::SemanticViewDefinition;
 
@@ -59,8 +59,103 @@ pub fn validate_member_references(def: &SemanticViewDefinition) -> Result<(), Pa
         .map(|t| normalize_ident_part(&t.alias))
         .collect();
 
-    // Keys that a qualified chain may legitimately resolve to: every declared
-    // fact and metric under its own-qualified spelling (`c.cust_discount`).
+    let (member_keys, dimension_keys) = qualified_member_keys(def);
+
+    // (kind, name, source_table, the texts to check) for every member that
+    // carries one. A window metric is emitted from its `WindowSpec` alone
+    // (`expand::window`), so its texts are the inner metric, the function's
+    // extra arguments and the frame. Its `PARTITION BY`, `PARTITION BY
+    // EXCLUDING` and `ORDER BY` name dimensions, not columns: a parent's
+    // `r.region` is Snowflake's form (fixture 10c, V1), and
+    // `validate_window_dimensions` decides which tables they may be on. Only
+    // those are left out; a raw column in an argument is still checked.
+    let members = def
+        .facts
+        .iter()
+        .map(|f| {
+            (
+                "fact",
+                &f.name,
+                f.source_table.as_ref(),
+                vec![f.expr.clone()],
+                false,
+            )
+        })
+        .chain(def.dimensions.iter().map(|d| {
+            (
+                "dimension",
+                &d.name,
+                d.source_table.as_ref(),
+                vec![d.expr.clone()],
+                false,
+            )
+        }))
+        .chain(def.metrics.iter().map(|m| {
+            let texts = match &m.window_spec {
+                Some(ws) => std::iter::once(ws.inner_metric.clone())
+                    .chain(ws.extra_args.iter().cloned())
+                    .chain(ws.frame_clause.iter().cloned())
+                    .collect(),
+                None => vec![m.expr.clone()],
+            };
+            (
+                "metric",
+                &m.name,
+                m.source_table.as_ref(),
+                texts,
+                m.is_window(),
+            )
+        }));
+
+    for (kind, name, source_table, texts, windowed_metric) in members {
+        let own = source_table
+            .map(|s| normalize_ident_part(s))
+            .or_else(|| base_alias.clone());
+        for chain in texts.iter().flat_map(|t| scan_references(t)) {
+            if chain.is_bare() {
+                continue; // A bare name is a column of the member's own table or a member reference.
+            }
+            let qualifier = chain.first_part_key();
+            if own.as_deref() == Some(qualifier.as_str()) {
+                continue; // A column of the member's own table.
+            }
+            if !table_aliases.contains(&qualifier) {
+                continue; // Not a table in this model -- not ours to judge.
+            }
+            if member_keys.contains(&chain.key()) {
+                continue; // A declared fact or metric, own-qualified: the legal cross-table form.
+            }
+            if dimension_keys.contains(&chain.key()) && source_table.is_some() && !windowed_metric {
+                // Phase 8.2: a dimension may reference a related table's
+                // dimension (`graph::dim_refs` checks which ones). Phase 8.3:
+                // so may a fact holding a window function, which is computed
+                // before the query, as Snowflake allows (fixture 11 W9).
+                // TECH-DEBT #116: and so may any fact or metric of a table
+                // (Snowflake fixture `refs` X1, X5, X7), though not a window
+                // metric's arguments, which run over the aggregated rows.
+                continue;
+            }
+            return Err(ParseError::positionless(format!(
+                "semantic view: {kind} '{name}' references '{raw}', a column of \
+                 table '{qualifier}', but a {kind} expression may only reference \
+                 columns of its own table{own_note}. To use a value from another \
+                 table, define a FACT on that table and reference the fact by \
+                 name (e.g. '{qualifier}.<fact_name>').",
+                raw = chain.raw.trim(),
+                own_note = own
+                    .as_deref()
+                    .map_or_else(String::new, |o| format!(" ('{o}')")),
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// The keys a qualified chain may name in a member expression: every
+/// declared fact and metric under its own-qualified spelling
+/// (`c.cust_discount`), and, separately, every dimension's.
+fn qualified_member_keys(def: &SemanticViewDefinition) -> (HashSet<String>, HashSet<String>) {
     // A bare reference needs no entry — bare chains are not checked at all.
     let mut member_keys: HashSet<String> = HashSet::new();
     for fact in &def.facts {
@@ -85,88 +180,7 @@ pub fn validate_member_references(def: &SemanticViewDefinition) -> Result<(), Pa
                 .map(|src| normalize_ident_part(&format!("{src}.{}", d.name)))
         })
         .collect();
-
-    // (kind, name, source_table, the texts to check) for every member that
-    // carries one. A window metric is emitted from its `WindowSpec` alone
-    // (`expand::window`), so its texts are the inner metric, the function's
-    // extra arguments and the frame. Its `PARTITION BY`, `PARTITION BY
-    // EXCLUDING` and `ORDER BY` name dimensions, not columns: a parent's
-    // `r.region` is Snowflake's form (fixture 10c, V1), and
-    // `validate_window_dimensions` decides which tables they may be on. Only
-    // those are left out; a raw column in an argument is still checked.
-    let members = def
-        .facts
-        .iter()
-        .map(|f| {
-            (
-                "fact",
-                &f.name,
-                f.source_table.as_ref(),
-                vec![f.expr.clone()],
-            )
-        })
-        .chain(def.dimensions.iter().map(|d| {
-            (
-                "dimension",
-                &d.name,
-                d.source_table.as_ref(),
-                vec![d.expr.clone()],
-            )
-        }))
-        .chain(def.metrics.iter().map(|m| {
-            let texts = match &m.window_spec {
-                Some(ws) => std::iter::once(ws.inner_metric.clone())
-                    .chain(ws.extra_args.iter().cloned())
-                    .chain(ws.frame_clause.iter().cloned())
-                    .collect(),
-                None => vec![m.expr.clone()],
-            };
-            ("metric", &m.name, m.source_table.as_ref(), texts)
-        }));
-
-    for (kind, name, source_table, texts) in members {
-        let own = source_table
-            .map(|s| normalize_ident_part(s))
-            .or_else(|| base_alias.clone());
-        for chain in texts.iter().flat_map(|t| scan_references(t)) {
-            if chain.is_bare() {
-                continue; // A bare name is a column of the member's own table or a member reference.
-            }
-            let qualifier = chain.first_part_key();
-            if own.as_deref() == Some(qualifier.as_str()) {
-                continue; // A column of the member's own table.
-            }
-            if !table_aliases.contains(&qualifier) {
-                continue; // Not a table in this model -- not ours to judge.
-            }
-            if member_keys.contains(&chain.key()) {
-                continue; // A declared fact or metric, own-qualified: the legal cross-table form.
-            }
-            if dimension_keys.contains(&chain.key())
-                && (kind == "dimension"
-                    || (kind == "fact" && texts.iter().any(|t| has_window_call(t))))
-            {
-                // Phase 8.2: a dimension may reference a related table's
-                // dimension (`graph::dim_refs` checks which ones). Phase 8.3:
-                // so may a fact holding a window function, which is computed
-                // before the query, as Snowflake allows (fixture 11 W9).
-                continue;
-            }
-            return Err(ParseError::positionless(format!(
-                "semantic view: {kind} '{name}' references '{raw}', a column of \
-                 table '{qualifier}', but a {kind} expression may only reference \
-                 columns of its own table{own_note}. To use a value from another \
-                 table, define a FACT on that table and reference the fact by \
-                 name (e.g. '{qualifier}.<fact_name>').",
-                raw = chain.raw.trim(),
-                own_note = own
-                    .as_deref()
-                    .map_or_else(String::new, |o| format!(" ('{o}')")),
-            )));
-        }
-    }
-
-    Ok(())
+    (member_keys, dimension_keys)
 }
 
 #[cfg(test)]
@@ -351,9 +365,11 @@ mod tests {
     }
 
     /// Phase 8.3 (fixture 11 W9): a fact holding a window function may read a
-    /// related table's dimension, as a dimension may; a plain fact may not.
+    /// related table's dimension, as a dimension may; TECH-DEBT #116
+    /// (fixture `refs` X7): so may a plain fact. A column of that table that
+    /// is no dimension is still refused.
     #[test]
-    fn a_window_fact_may_read_another_tables_dimension() {
+    fn a_fact_may_read_another_tables_dimension() {
         let mut def = base_def();
         def.dimensions = vec![dim("region", "c.region", Some("c"))];
         def.facts = vec![fact(
@@ -362,14 +378,9 @@ mod tests {
             Some("o"),
         )];
         assert!(validate_member_references(&def).is_ok());
-        def.facts = vec![fact("plain", "o.amount + c.region", Some("o"))];
-        assert!(validate_member_references(&def).is_err());
-        // A window only inside a subquery is the subquery's.
-        def.facts = vec![fact(
-            "sub",
-            "c.region || (SELECT max(1) OVER () FROM t)",
-            Some("o"),
-        )];
+        def.facts = vec![fact("plain", "o.amount || c.region", Some("o"))];
+        assert!(validate_member_references(&def).is_ok());
+        def.facts = vec![fact("raw", "o.amount * c.rate", Some("o"))];
         assert!(validate_member_references(&def).is_err());
     }
 
@@ -385,10 +396,11 @@ mod tests {
         assert!(validate_member_references(&def2).is_err(), "fact");
     }
 
-    /// Phase 8.2 lets only a DIMENSION name another table's dimension: a fact
-    /// or metric naming one is still a foreign reference (review of #362).
+    /// Phase 8.2 let a dimension name another table's dimension; TECH-DEBT
+    /// #116 (fixture `refs` X1, X7): so may a fact or a metric. A column of
+    /// that table that is no dimension is refused in each (X4).
     #[test]
-    fn only_a_dimension_may_name_another_tables_dimension() {
+    fn a_dimension_fact_or_metric_may_name_another_tables_dimension() {
         let with = |f: fn(&mut SemanticViewDefinition)| {
             let mut def = base_def();
             def.dimensions = vec![dim("region_dim", "c.region", Some("c"))];
@@ -400,12 +412,24 @@ mod tests {
             "dimension"
         );
         assert!(
-            with(|d| d.facts = vec![fact("f", "c.region_dim", Some("o"))]).is_err(),
+            with(|d| d.facts = vec![fact("f", "c.region_dim", Some("o"))]).is_ok(),
             "fact"
         );
         assert!(
-            with(|d| d.metrics = vec![metric("m", "COUNT(c.region_dim)", Some("o"))]).is_err(),
+            with(|d| d.metrics = vec![metric("m", "COUNT(c.region_dim)", Some("o"))]).is_ok(),
             "metric"
+        );
+        assert!(
+            with(|d| d.dimensions.push(dim("d", "c.name", Some("o")))).is_err(),
+            "dimension over a column"
+        );
+        assert!(
+            with(|d| d.facts = vec![fact("f", "c.name", Some("o"))]).is_err(),
+            "fact over a column"
+        );
+        assert!(
+            with(|d| d.metrics = vec![metric("m", "COUNT(c.name)", Some("o"))]).is_err(),
+            "metric over a column"
         );
     }
 

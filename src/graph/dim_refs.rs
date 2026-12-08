@@ -28,81 +28,198 @@ use crate::expr_tokens::scan_references;
 use crate::ident::normalize_ident_part;
 use crate::model::SemanticViewDefinition;
 
-/// One dimension's references to other tables' dimensions.
+/// One member's references to dimensions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DimRefs {
-    /// The referencing member, an index into `def.dimensions`, or into
-    /// `def.facts` from [`window_fact_references`].
+    /// The referencing member, an index into `def.dimensions`, `def.facts`
+    /// or `def.metrics`, by the function that found it.
     pub(crate) dim: usize,
     /// The referenced dimensions, indices into `def.dimensions`, in first
     /// appearance order, each once.
     pub(crate) targets: Vec<usize>,
 }
 
-/// Every dimension that references another table's dimension, with what it
-/// references. Empty for a view with none (or with no tables).
-pub(crate) fn dimension_references(def: &SemanticViewDefinition) -> Vec<DimRefs> {
-    // Phase 8.5: an LOD dimension's members are read by its hidden table
-    // (`expand::lod`), not referenced as a dimension's are.
-    let exprs = def.dimensions.iter().map(|d| {
-        let expr = if super::lod::is_lod_dimension(d) {
-            ""
-        } else {
-            d.expr.as_str()
-        };
-        (d.source_table.as_deref(), expr)
-    });
-    references_from(def, exprs)
+/// Whether `expr` holds an LOD expression (`... FIXED DIMENSIONS (...)`),
+/// whose members its hidden table reads (`expand::lod`).
+fn has_lod_clause(expr: &str) -> bool {
+    !crate::expr_tokens::lod_clauses(expr).is_empty()
 }
 
-/// Phase 8.3: every fact holding a window function that references another
-/// table's dimension (`SUM(revenue) OVER (PARTITION BY st.region)`, Snowflake
-/// fixture 11 W9), with what it references; `dim` is the fact's index into
-/// `def.facts`. Such a fact is computed over its table before the query
-/// (`expand::window_members`), so a parent's dimension is read as a
-/// dimension's reference is.
-pub(crate) fn window_fact_references(def: &SemanticViewDefinition) -> Vec<DimRefs> {
-    let exprs = def.facts.iter().map(|f| {
-        let expr = if crate::expr_tokens::has_window_call(&f.expr) {
-            f.expr.as_str()
-        } else {
-            ""
-        };
-        (f.source_table.as_deref(), expr)
-    });
-    references_from(def, exprs)
-}
-
-/// The references to other tables' dimensions in each of `exprs`, a member's
-/// table and expression, indexed in the order given.
-fn references_from<'a>(
-    def: &SemanticViewDefinition,
-    exprs: impl Iterator<Item = (Option<&'a str>, &'a str)>,
-) -> Vec<DimRefs> {
-    let Some(base) = def.tables.first().map(|t| normalize_ident_part(&t.alias)) else {
-        return Vec::new();
-    };
-    let keys: Vec<Option<String>> = def
-        .dimensions
+/// The table each dimension is on, as a key: its `source_table`, or the base
+/// table for one declared without a table.
+fn dimension_tables(def: &SemanticViewDefinition, base: &str) -> Vec<String> {
+    def.dimensions
         .iter()
         .map(|d| {
             d.source_table
                 .as_deref()
-                .map(|t| normalize_ident_part(&format!("{t}.{}", d.name)))
+                .map_or_else(|| base.to_string(), normalize_ident_part)
         })
+        .collect()
+}
+
+/// Every dimension that references a dimension, with what it references.
+/// Empty for a view with none (or with no tables).
+pub(crate) fn dimension_references(def: &SemanticViewDefinition) -> Vec<DimRefs> {
+    // Phase 8.5: an LOD dimension's members are read by its hidden table
+    // (`expand::lod`), not referenced as a dimension's are.
+    let exprs = def.dimensions.iter().enumerate().map(|(i, d)| {
+        let expr = if super::lod::is_lod_dimension(d) || has_lod_clause(&d.expr) {
+            ""
+        } else {
+            d.expr.as_str()
+        };
+        (d.source_table.as_deref(), Some(i), expr)
+    });
+    references_from(def, exprs)
+}
+
+/// Every fact that references a dimension, with what it references; `dim` is
+/// the fact's index into `def.facts`. A fact reads its own table's dimension
+/// (fixture `refs` F1, F2) and, written with its table, a dimension of a
+/// table its own reaches (X7; Phase 8.3's window facts, fixture 11 W9).
+pub(crate) fn fact_references(def: &SemanticViewDefinition) -> Vec<DimRefs> {
+    // Phase 8.5: an LOD expression's members are read by its hidden table.
+    // A twin an earlier lowering made (`expand::dim_refs`) reads its
+    // dimension's own name as the column, as the dimension did, so it holds
+    // no reference: lowering twice is lowering once.
+    let exprs = def.facts.iter().map(|f| {
+        let expr = if has_lod_clause(&f.expr) || is_dimension_twin(f) {
+            ""
+        } else {
+            f.expr.as_str()
+        };
+        (f.source_table.as_deref(), None, expr)
+    });
+    references_from(def, exprs)
+}
+
+/// Whether `f` is a private fact twin `expand::dim_refs` made for a
+/// dimension (`__sv_dimref_<n>`).
+fn is_dimension_twin(f: &crate::model::Fact) -> bool {
+    f.access == crate::model::AccessModifier::Private && f.name.starts_with("__sv_dimref_")
+}
+
+/// Every metric of a table that references a dimension, with what it
+/// references; `dim` is the metric's index into `def.metrics`. A metric reads
+/// its own table's dimension (fixture `refs` M1-M4) and, written with its
+/// table, a dimension of a table its own reaches (X1, X5). A derived metric
+/// reads metrics only, and a window metric's spec names its dimensions.
+pub(crate) fn metric_references(def: &SemanticViewDefinition) -> Vec<DimRefs> {
+    let exprs = def.metrics.iter().map(|m| {
+        let expr = if m.source_table.is_none() || m.is_window() || has_lod_clause(&m.expr) {
+            ""
+        } else {
+            m.expr.as_str()
+        };
+        (m.source_table.as_deref(), None, expr)
+    });
+    references_from(def, exprs)
+}
+
+/// Whether `def` has a reference only this release reads as Snowflake does,
+/// which an older reader would read as a column or refuse: a reference to a
+/// dimension of the member's own table that differs from the column of its
+/// name, or a plain fact's or a metric's reference to another table's
+/// dimension. (A dimension's or a window fact's reference to another table's
+/// dimension is Phase 8.2's and 8.3's.)
+///
+/// A dimension that is just its own column (`o.status AS status`) reads the
+/// same as that column, so an older reader gets the same number: a reference
+/// to it needs no newer format.
+pub(crate) fn has_member_dimension_references(def: &SemanticViewDefinition) -> bool {
+    let base = def
+        .tables
+        .first()
+        .map_or_else(String::new, |t| normalize_ident_part(&t.alias));
+    let dim_tables = dimension_tables(def, &base);
+    let identity: Vec<bool> = def
+        .dimensions
+        .iter()
+        .zip(&dim_tables)
+        .map(|(d, table)| is_own_column(&d.expr, &d.name, table))
         .collect();
-    let mut out = Vec::new();
-    for (i, (table, expr)) in exprs.enumerate() {
+    // An own-table target that is no plain column of its name, and, when
+    // `foreign` counts, another table's.
+    let counts = |table: Option<&str>, r: &DimRefs, foreign: bool| {
         let own = table.map_or_else(|| base.clone(), normalize_ident_part);
-        let mut targets = Vec::new();
-        for chain in scan_references(expr) {
-            if chain.is_bare() || chain.first_part_key() == own {
-                continue;
+        r.targets.iter().any(|&j| {
+            if dim_tables[j] == own {
+                !identity[j]
+            } else {
+                foreign
             }
-            let key = chain.key();
-            let Some(j) = keys.iter().position(|k| k.as_deref() == Some(key.as_str())) else {
-                continue;
-            };
+        })
+    };
+    dimension_references(def)
+        .iter()
+        .any(|r| counts(def.dimensions[r.dim].source_table.as_deref(), r, false))
+        || fact_references(def).iter().any(|r| {
+            let f = &def.facts[r.dim];
+            counts(
+                f.source_table.as_deref(),
+                r,
+                !crate::expr_tokens::has_window_call(&f.expr),
+            )
+        })
+        || metric_references(def)
+            .iter()
+            .any(|r| counts(def.metrics[r.dim].source_table.as_deref(), r, true))
+}
+
+/// Whether `def` has a reference format 4 (0.20.0) reads: a dimension's
+/// (Phase 8.2) or a window fact's (Phase 8.3) reference to another table's
+/// dimension. An own-table reference is [`has_member_dimension_references`]'.
+pub(crate) fn has_foreign_dimension_references(def: &SemanticViewDefinition) -> bool {
+    let base = def
+        .tables
+        .first()
+        .map_or_else(String::new, |t| normalize_ident_part(&t.alias));
+    let dim_tables = dimension_tables(def, &base);
+    let foreign = |table: Option<&str>, r: &DimRefs| {
+        let own = table.map_or_else(|| base.clone(), normalize_ident_part);
+        r.targets.iter().any(|&j| dim_tables[j] != own)
+    };
+    dimension_references(def)
+        .iter()
+        .any(|r| foreign(def.dimensions[r.dim].source_table.as_deref(), r))
+        || fact_references(def).iter().any(|r| {
+            let f = &def.facts[r.dim];
+            crate::expr_tokens::has_window_call(&f.expr) && foreign(f.source_table.as_deref(), r)
+        })
+}
+
+/// Whether `expr` is the column `name` of table `table` (a key) and nothing
+/// else: `status`, `o.status` or `"O"."Status"` for the dimension `status`.
+fn is_own_column(expr: &str, name: &str, table: &str) -> bool {
+    match crate::ident::parse_qualified_identifier(expr.trim()).as_deref() {
+        Ok([column]) => crate::ident::ident_matches(column, name),
+        Ok([qualifier, column]) => {
+            normalize_ident_part(qualifier) == table && crate::ident::ident_matches(column, name)
+        }
+        _ => false,
+    }
+}
+
+/// The references to dimensions in each of `exprs`, a member's table, its
+/// index into `def.dimensions` if it is a dimension, and its expression,
+/// indexed in the order given:
+///
+/// - a name of a dimension of the member's own table, bare or written with
+///   the table, except a dimension's own name, which is its column (fixture
+///   `refs` D1);
+/// - a `<table>.<dimension>` chain naming another table's dimension.
+///
+/// A name inside a subquery is the subquery's own, and a lambda's parameter
+/// is the lambda's.
+fn references_from<'a>(
+    def: &SemanticViewDefinition,
+    exprs: impl Iterator<Item = (Option<&'a str>, Option<usize>, &'a str)>,
+) -> Vec<DimRefs> {
+    let mut out = Vec::new();
+    for (i, (table, this, expr)) in exprs.enumerate() {
+        let mut targets = Vec::new();
+        for (_, _, j) in dimension_spans(def, table, this, expr) {
             if !targets.contains(&j) {
                 targets.push(j);
             }
@@ -114,35 +231,184 @@ fn references_from<'a>(
     out
 }
 
-/// Depth-first search for a cycle of references from `at`; `state` is 0
-/// (unvisited), 1 (on the path) or 2 (done). Returns a dimension on the cycle.
-fn visit(at: usize, refs: &[DimRefs], state: &mut [u8]) -> Option<usize> {
+/// Where `expr`, the expression of a member of `table` (`None`: the base
+/// table), reads a dimension ([`references_from`]'s rules): each reference's
+/// byte span and the dimension's index into `def.dimensions`, in source
+/// order. `this` is the member's own index when it is a dimension.
+pub(crate) fn dimension_spans(
+    def: &SemanticViewDefinition,
+    table: Option<&str>,
+    this: Option<usize>,
+    expr: &str,
+) -> Vec<(usize, usize, usize)> {
+    let Some(base) = def.tables.first().map(|t| normalize_ident_part(&t.alias)) else {
+        return Vec::new();
+    };
+    if expr.is_empty() || def.dimensions.is_empty() {
+        return Vec::new();
+    }
+    let dim_tables = dimension_tables(def, &base);
+    let own = table.map_or_else(|| base.clone(), normalize_ident_part);
+    let text = crate::util::blank_sql_comments(expr);
+    let lambdas = crate::query::expr_items::lambda_scopes(&text);
+    let spans = crate::expr_tokens::subquery_spans(&text);
+    let mut out = Vec::new();
+    for chain in scan_references(&text) {
+        if spans
+            .iter()
+            .any(|&(s, e)| chain.start >= s && chain.end <= e)
+            || crate::query::expr_items::is_local_name(&text, &chain, &lambdas)
+            || text[..chain.start].trim_end().ends_with('.')
+        {
+            continue;
+        }
+        let ends = chain.part_ends();
+        let (table_key, name_key) = match ends.as_slice() {
+            [_] => (own.clone(), chain.key()),
+            [first, _] => (
+                chain.first_part_key(),
+                normalize_ident_part(&chain.raw[first + 1..]),
+            ),
+            _ => continue,
+        };
+        let Some(j) = def.dimensions.iter().enumerate().position(|(j, d)| {
+            normalize_ident_part(&d.name) == name_key && dim_tables[j] == table_key
+        }) else {
+            continue;
+        };
+        if Some(j) != this {
+            out.push((chain.start, chain.end, j));
+        }
+    }
+    out
+}
+
+/// Depth-first search for a cycle among `edges` from `at`; `state` is 0
+/// (unvisited), 1 (on the path) or 2 (done). Returns the cycle, in order.
+fn visit(
+    at: usize,
+    edges: &[Vec<usize>],
+    state: &mut [u8],
+    path: &mut Vec<usize>,
+) -> Option<Vec<usize>> {
     state[at] = 1;
-    let targets = refs
-        .iter()
-        .find(|r| r.dim == at)
-        .map_or(&[][..], |r| r.targets.as_slice());
-    for &to in targets {
+    path.push(at);
+    for &to in &edges[at] {
         match state[to] {
             0 => {
-                if let Some(hit) = visit(to, refs, state) {
-                    return Some(hit);
+                if let Some(cycle) = visit(to, edges, state, path) {
+                    return Some(cycle);
                 }
             }
-            1 => return Some(to),
+            1 => {
+                let from = path.iter().position(|&p| p == to).unwrap_or(0);
+                return Some(path[from..].to_vec());
+            }
             _ => {}
         }
     }
+    path.pop();
     state[at] = 2;
     None
 }
 
+/// The facts each of `exprs` names: a fact's name bare (other than the
+/// member's own, which is its column) or written with its table.
+fn fact_targets(def: &SemanticViewDefinition, this: Option<usize>, expr: &str) -> Vec<usize> {
+    let keys = crate::expr_tokens::reference_keys(&crate::util::blank_sql_comments(expr));
+    def.facts
+        .iter()
+        .enumerate()
+        .filter(|&(j, f)| {
+            Some(j) != this
+                && (keys.contains(&normalize_ident_part(&f.name))
+                    || f.source_table.as_deref().is_some_and(|t| {
+                        keys.contains(&normalize_ident_part(&format!("{t}.{}", f.name)))
+                    }))
+        })
+        .map(|(j, _)| j)
+        .collect()
+}
+
+/// Refuse a cycle of members read through each other's expressions, other
+/// than facts reading facts (`validate_facts` refuses those): dimensions and
+/// facts that read each other (Snowflake's 010224, "Cyclic reference of
+/// expressions is not allowed", fixture `refs` D2).
+/// The message [`validate_dimension_references`] refuses `def` with when
+/// its dimensions and facts read each other in a cycle, if they do. A view
+/// stored before 0.22.0 can hold one (`o.a AS COALESCE(a, b), o.b AS
+/// COALESCE(b, a)` read two columns then), and every query of it is refused
+/// with this message rather than a cycle among internal facts.
+pub(crate) fn member_cycle(def: &SemanticViewDefinition) -> Option<String> {
+    refuse_cycles(def, &dimension_references(def), &fact_references(def))
+        .err()
+        .map(|e| e.message)
+}
+
+fn refuse_cycles(
+    def: &SemanticViewDefinition,
+    dims: &[DimRefs],
+    facts: &[DimRefs],
+) -> Result<(), ParseError> {
+    let nd = def.dimensions.len();
+    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); nd + def.facts.len()];
+    for r in dims {
+        edges[r.dim].extend(&r.targets);
+    }
+    for r in facts {
+        edges[nd + r.dim].extend(&r.targets);
+    }
+    for (i, d) in def.dimensions.iter().enumerate() {
+        edges[i].extend(fact_targets(def, None, &d.expr).into_iter().map(|j| nd + j));
+    }
+    for (i, f) in def.facts.iter().enumerate() {
+        edges[nd + i].extend(
+            fact_targets(def, Some(i), &f.expr)
+                .into_iter()
+                .map(|j| nd + j),
+        );
+    }
+    let mut state = vec![0_u8; edges.len()];
+    for at in 0..edges.len() {
+        if state[at] != 0 {
+            continue;
+        }
+        let Some(cycle) = visit(at, &edges, &mut state, &mut Vec::new()) else {
+            continue;
+        };
+        if cycle.iter().all(|&n| n >= nd) {
+            // Facts alone: `validate_facts` reports those.
+            continue;
+        }
+        let name = |n: usize| {
+            let (table, name) = if n < nd {
+                let d = &def.dimensions[n];
+                (d.source_table.as_deref(), &d.name)
+            } else {
+                let f = &def.facts[n - nd];
+                (f.source_table.as_deref(), &f.name)
+            };
+            table.map_or_else(|| name.clone(), |t| format!("{t}.{name}"))
+        };
+        let names: Vec<String> = cycle.iter().map(|&n| name(n)).collect();
+        return Err(ParseError::positionless(format!(
+            "members read each other in a cycle: {}. A member's expression cannot read itself \
+             through other members, as in Snowflake (010224); only a member's own name in its \
+             own expression is a column rather than the member.",
+            names.join(" -> ")
+        )));
+    }
+    Ok(())
+}
+
 /// Refuse a dimension reference Snowflake refuses at CREATE (see the module
-/// docs), and a cycle of references.
+/// docs), a bare name of another table's dimension, and a cycle of references.
 pub fn validate_dimension_references(def: &SemanticViewDefinition) -> Result<(), ParseError> {
     let refs = dimension_references(def);
-    let fact_refs = window_fact_references(def);
-    if refs.is_empty() && fact_refs.is_empty() {
+    let fact_refs = fact_references(def);
+    let metric_refs = metric_references(def);
+    refuse_bare_foreign_dimensions(def)?;
+    if refs.is_empty() && fact_refs.is_empty() && metric_refs.is_empty() {
         return Ok(());
     }
     let base = def.tables.first().map_or_default(|t| t.alias.clone());
@@ -155,12 +421,19 @@ pub fn validate_dimension_references(def: &SemanticViewDefinition) -> Result<(),
         .chain(fact_refs.iter().map(|r| {
             let f = &def.facts[r.dim];
             ("fact", f.source_table.as_ref(), &f.name, r)
+        }))
+        .chain(metric_refs.iter().map(|r| {
+            let m = &def.metrics[r.dim];
+            ("metric", m.source_table.as_ref(), &m.name, r)
         }));
     for (kind, own, name, r) in referrers {
         let own = own.cloned().unwrap_or_else(|| base.clone());
         for &j in &r.targets {
             let target = &def.dimensions[j];
-            let table = target.source_table.as_deref().unwrap_or_default();
+            let table = target.source_table.as_deref().unwrap_or(&base);
+            if crate::ident::ident_matches(table, &own) {
+                continue;
+            }
             match super::window_dims::chain_count(def, &own, table, &[]) {
                 1 => {}
                 0 => {
@@ -186,22 +459,144 @@ pub fn validate_dimension_references(def: &SemanticViewDefinition) -> Result<(),
             }
         }
     }
-    // A cycle needs a one-to-one relationship walked both ways; refuse it
-    // rather than let the expansion meet it.
-    // 0 = unvisited, 1 = on the path, 2 = done.
-    let mut state = vec![0_u8; def.dimensions.len()];
-    for r in &refs {
-        if state[r.dim] == 0 {
-            if let Some(hit) = visit(r.dim, &refs, &mut state) {
-                return Err(ParseError::positionless(format!(
-                    "dimension '{}' references itself through other dimensions' references; \
-                     a dimension reference cannot form a cycle.",
-                    def.dimensions[hit].name
-                )));
+    refuse_cycles(def, &refs, &fact_refs)
+}
+
+/// Refuse a bare name in a member's expression that is a dimension of
+/// another table and no column or member of the member's own: Snowflake
+/// reads a bare name on the member's own table only (fixture `refs` X2,
+/// 000904), and another table's dimension is written with its table. Checked
+/// where the view records its tables' columns: `CREATE` calls it once the
+/// caller's tables are described (`ddl::read_ffi::check_create_members`).
+/// LOD expressions are left out: they read dimensions by their own rules
+/// (`graph::lod`).
+///
+/// # Errors
+///
+/// The first such name.
+pub(crate) fn refuse_bare_foreign_dimensions(
+    def: &SemanticViewDefinition,
+) -> Result<(), ParseError> {
+    if def.table_columns.is_empty() {
+        return Ok(());
+    }
+    let Some(base) = def.tables.first().map(|t| normalize_ident_part(&t.alias)) else {
+        return Ok(());
+    };
+    let columns = |table: &str| -> std::collections::HashSet<String> {
+        def.table_columns
+            .iter()
+            .find(|(a, _)| normalize_ident_part(a) == table)
+            .map_or_else(std::collections::HashSet::new, |(_, cols)| {
+                cols.iter()
+                    .map(|c| normalize_ident_part(&crate::expand::quote_ident(c)))
+                    .collect()
+            })
+    };
+    let members = def
+        .dimensions
+        .iter()
+        .filter(|d| !super::lod::is_lod_dimension(d))
+        .map(|d| {
+            (
+                "dimension",
+                d.source_table.as_deref(),
+                &d.name,
+                d.expr.as_str(),
+            )
+        })
+        .chain(
+            def.facts
+                .iter()
+                .map(|f| ("fact", f.source_table.as_deref(), &f.name, f.expr.as_str())),
+        )
+        .chain(
+            def.metrics
+                .iter()
+                .filter(|m| m.source_table.is_some() && !m.is_window())
+                .map(|m| {
+                    (
+                        "metric",
+                        m.source_table.as_deref(),
+                        &m.name,
+                        m.expr.as_str(),
+                    )
+                }),
+        );
+    for (kind, table, name, expr) in members {
+        if has_lod_clause(expr) {
+            continue;
+        }
+        let own = table.map_or_else(|| base.clone(), normalize_ident_part);
+        let own_columns = columns(&own);
+        let own_members = names_on(def, &own, &base);
+        let text = crate::util::blank_sql_comments(expr);
+        let lambdas = crate::query::expr_items::lambda_scopes(&text);
+        let spans = crate::expr_tokens::subquery_spans(&text);
+        for chain in scan_references(&text) {
+            if !chain.is_bare()
+                || spans
+                    .iter()
+                    .any(|&(s, e)| chain.start >= s && chain.end <= e)
+                || crate::query::expr_items::is_local_name(&text, &chain, &lambdas)
+                || text[..chain.start].trim_end().ends_with('.')
+                || text[chain.end..].trim_start().starts_with('.')
+                || crate::query::expr_items::is_not_a_column(&text, &chain)
+            {
+                continue;
             }
+            let key = chain.key();
+            if own_columns.contains(&key) || own_members.contains(&key) {
+                continue;
+            }
+            let Some(j) = def
+                .dimensions
+                .iter()
+                .position(|d| normalize_ident_part(&d.name) == key)
+            else {
+                continue;
+            };
+            let other = def.dimensions[j].source_table.as_deref().unwrap_or(&base);
+            return Err(ParseError::positionless(format!(
+                "{kind} '{own}.{name}' reads '{raw}', which is no column or member of table \
+                 '{own}' but a dimension of table '{other}'. As in Snowflake, a bare name is \
+                 read on the member's own table; write another table's dimension with its \
+                 table: '{other}.{dim}'.",
+                raw = chain.raw,
+                dim = def.dimensions[j].name,
+            )));
         }
     }
     Ok(())
+}
+
+/// The names a bare name in a member of table `table` may read besides a
+/// column: the table's members and the view's variables, as keys.
+fn names_on(
+    def: &SemanticViewDefinition,
+    table: &str,
+    base: &str,
+) -> std::collections::HashSet<String> {
+    let on = |t: Option<&str>| t.map_or_else(|| base.to_string(), normalize_ident_part) == table;
+    def.dimensions
+        .iter()
+        .filter(|d| on(d.source_table.as_deref()))
+        .map(|d| &d.name)
+        .chain(
+            def.facts
+                .iter()
+                .filter(|f| on(f.source_table.as_deref()))
+                .map(|f| &f.name),
+        )
+        .chain(
+            def.metrics
+                .iter()
+                .filter(|m| on(m.source_table.as_deref()))
+                .map(|m| &m.name),
+        )
+        .chain(def.variables.iter().map(|v| &v.name))
+        .map(|n| normalize_ident_part(n))
+        .collect()
 }
 
 #[cfg(test)]
@@ -267,14 +662,30 @@ mod tests {
         validate_dimension_references(&def).expect("accepted");
     }
 
+    /// TECH-DEBT #116 (Snowflake fixture `refs` D1, R4): an own-table
+    /// dimension, bare or written with the table, is a reference; a column,
+    /// and a dimension's own name in its own expression, are not.
     #[test]
-    fn a_chain_naming_an_own_table_member_or_a_column_is_not_a_reference() {
+    fn an_own_table_dimension_is_a_reference_and_a_column_is_not() {
         let def = chain(vec![
-            dim("customer", "c_name", "name"),
+            dim("customer", "c_name", "UPPER(c_name)"),
             dim("customer", "c_upper", "UPPER(customer.c_name)"),
-            dim("customer", "c_col", "region.not_a_dimension"),
+            dim("customer", "c_bare", "c_name || '!'"),
+            dim("customer", "c_col", "region.not_a_dimension || name"),
         ]);
-        assert!(dimension_references(&def).is_empty());
+        assert_eq!(
+            dimension_references(&def),
+            vec![
+                DimRefs {
+                    dim: 1,
+                    targets: vec![0]
+                },
+                DimRefs {
+                    dim: 2,
+                    targets: vec![0]
+                }
+            ]
+        );
     }
 
     #[test]
@@ -303,7 +714,7 @@ mod tests {
     }
 
     /// Phase 8.3: a window fact's references are found and checked as a
-    /// dimension's; a plain fact's chain is not a reference.
+    /// dimension's; TECH-DEBT #116: so are a plain fact's (fixture `refs` X7).
     #[test]
     fn a_window_facts_reference_is_found_and_checked() {
         let fact = |table: &str, name: &str, expr: &str| crate::model::Fact {
@@ -322,11 +733,17 @@ mod tests {
             ),
         ];
         assert_eq!(
-            window_fact_references(&def),
-            vec![DimRefs {
-                dim: 1,
-                targets: vec![0]
-            }]
+            fact_references(&def),
+            vec![
+                DimRefs {
+                    dim: 0,
+                    targets: vec![0]
+                },
+                DimRefs {
+                    dim: 1,
+                    targets: vec![0]
+                }
+            ]
         );
         validate_dimension_references(&def).expect("accepted");
         def.dimensions.push(dim("customer", "c_name", "name"));

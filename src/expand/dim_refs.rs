@@ -18,8 +18,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::expr_tokens::inline_references;
-use crate::ident::normalize_ident_part;
 use crate::model::{AccessModifier, Fact, SemanticViewDefinition};
 
 use super::resolution::quote_ident;
@@ -42,69 +40,105 @@ fn twin_name(def: &SemanticViewDefinition, index: usize) -> String {
     name
 }
 
-/// `def` with every cross-table dimension reference lowered to a private fact
-/// twin (see the module docs); borrowed unchanged when there is none.
+/// `def` with every reference to a dimension lowered to a private fact twin
+/// (see the module docs); borrowed unchanged when there is none.
 #[must_use]
-pub(super) fn lower_dimension_references(
+pub(crate) fn lower_dimension_references(
     def: &SemanticViewDefinition,
 ) -> Cow<'_, SemanticViewDefinition> {
     let refs = crate::graph::dimension_references(def);
-    // Phase 8.3: a fact holding a window function may reference one too.
-    let fact_refs = crate::graph::window_fact_references(def);
-    if refs.is_empty() && fact_refs.is_empty() {
+    // Phase 8.3 and TECH-DEBT #116: a fact or a metric may reference one too.
+    let fact_refs = crate::graph::fact_references(def);
+    let metric_refs = crate::graph::metric_references(def);
+    if refs.is_empty() && fact_refs.is_empty() && metric_refs.is_empty() {
         return Cow::Borrowed(def);
     }
     let mut targets: Vec<usize> = refs
         .iter()
         .chain(&fact_refs)
+        .chain(&metric_refs)
         .flat_map(|r| r.targets.clone())
         .collect();
+    // A twin's expression is its dimension's, rewritten, so the dimensions it
+    // reads need twins too, transitively.
+    let mut at = 0;
+    while at < targets.len() {
+        let j = targets[at];
+        if let Some(r) = refs.iter().find(|r| r.dim == j) {
+            for &t in &r.targets {
+                if !targets.contains(&t) {
+                    targets.push(t);
+                }
+            }
+        }
+        at += 1;
+    }
     targets.sort_unstable();
     targets.dedup();
-    // A referenced dimension's key, qualified with its table, to its twin.
-    let twin_ref = |j: usize| -> Option<(String, String)> {
-        let d = &def.dimensions[j];
-        d.source_table.as_deref().map(|t| {
-            (
-                normalize_ident_part(&format!("{t}.{}", d.name)),
-                format!("{}.{}", quote_ident(t), twin_name(def, j)),
-            )
+    let twins: HashMap<usize, String> = targets
+        .iter()
+        .map(|&j| {
+            let d = &def.dimensions[j];
+            let table = d
+                .source_table
+                .as_deref()
+                .or_else(|| def.tables.first().map(|t| t.alias.as_str()))
+                .unwrap_or_default();
+            (j, format!("{}.{}", quote_ident(table), twin_name(def, j)))
         })
+        .collect();
+    // Each reference `dimension_spans` finds is spliced to its twin; anything
+    // else in the expression is copied as written.
+    let rewrite = |table: Option<&str>, this: Option<usize>, expr: &str| -> String {
+        let spans = crate::graph::dimension_spans(def, table, this, expr);
+        if spans.is_empty() {
+            return expr.to_string();
+        }
+        let mut out = String::with_capacity(expr.len());
+        let mut copied = 0;
+        for (start, end, j) in spans {
+            out.push_str(&expr[copied..start]);
+            out.push_str(&twins[&j]);
+            copied = end;
+        }
+        out.push_str(&expr[copied..]);
+        out
     };
-    let rewrite = |i: usize| -> String {
-        // Only the chains found to reference another table's dimension are
-        // rewritten, so a chain naming the dimension's own table keeps its
-        // meaning, even when some other dimension references that member.
-        let Some(r) = refs.iter().find(|r| r.dim == i) else {
-            return def.dimensions[i].expr.clone();
-        };
-        let replacements: Vec<(String, String)> =
-            r.targets.iter().filter_map(|&j| twin_ref(j)).collect();
-        let map: HashMap<String, &str> = replacements
-            .iter()
-            .map(|(k, v)| (k.clone(), v.as_str()))
-            .collect();
-        inline_references(&def.dimensions[i].expr, &map)
+    let dim_expr = |j: usize| {
+        let d = &def.dimensions[j];
+        if crate::graph::lod::is_lod_dimension(d)
+            || !crate::expr_tokens::lod_clauses(&d.expr).is_empty()
+        {
+            d.expr.clone()
+        } else {
+            rewrite(d.source_table.as_deref(), Some(j), &d.expr)
+        }
     };
     let mut out = def.clone();
     for &j in &targets {
         let d = &def.dimensions[j];
         out.facts.push(Fact {
             name: twin_name(def, j),
-            expr: rewrite(j),
-            source_table: d.source_table.clone(),
+            expr: dim_expr(j),
+            source_table: d
+                .source_table
+                .clone()
+                .or_else(|| def.tables.first().map(|t| t.alias.clone())),
             output_type: d.output_type.clone(),
             access: AccessModifier::Private,
             ..Default::default()
         });
     }
     for r in &refs {
-        out.dimensions[r.dim].expr = rewrite(r.dim);
+        out.dimensions[r.dim].expr = dim_expr(r.dim);
     }
     for r in &fact_refs {
-        let map: HashMap<String, String> = r.targets.iter().filter_map(|&j| twin_ref(j)).collect();
-        let map: HashMap<String, &str> = map.iter().map(|(k, v)| (k.clone(), v.as_str())).collect();
-        out.facts[r.dim].expr = inline_references(&def.facts[r.dim].expr, &map);
+        let f = &def.facts[r.dim];
+        out.facts[r.dim].expr = rewrite(f.source_table.as_deref(), None, &f.expr);
+    }
+    for r in &metric_refs {
+        let m = &def.metrics[r.dim];
+        out.metrics[r.dim].expr = rewrite(m.source_table.as_deref(), None, &m.expr);
     }
     Cow::Owned(out)
 }
@@ -225,16 +259,16 @@ mod tests {
         assert_eq!(out.dimensions[3].expr, "\"customer\".__sv_dimref_1");
     }
 
-    /// A dimension's own-table chain does not change meaning because some
-    /// other dimension references that member.
+    /// TECH-DEBT #116 (Snowflake fixture `refs` D1): another dimension's
+    /// chain naming `seg` on its own table reads the dimension, through its
+    /// twin, not the column.
     #[test]
-    fn an_own_table_chain_does_not_drift_with_other_references() {
+    fn an_own_table_chain_naming_another_dimension_reads_it() {
         let def = own_table_def();
         let out = lower_dimension_references(&def);
-        // `c_desc` reads the raw column whether or not `o_seg` exists.
         assert_eq!(
             out.dimensions[2].expr,
-            "customer.seg || '/' || \"region\".__sv_dimref_0"
+            "\"customer\".__sv_dimref_1 || '/' || \"region\".__sv_dimref_0"
         );
     }
 

@@ -71,6 +71,8 @@ mod tests_home_anchoring;
 // Pins ROWS (executes the SQL in-memory), so gated the same way.
 #[cfg(test)]
 mod tests_join_emission_regression;
+#[cfg(all(test, not(feature = "extension")))]
+mod tests_member_refs;
 #[cfg(test)]
 mod tests_per_grain;
 #[cfg(all(test, not(feature = "extension")))]
@@ -127,7 +129,9 @@ pub use resolution::{
     quote_stored_ident, quote_table_ref, table_source, temp_table_candidates, temp_table_name,
 };
 pub(crate) use shared_names::members as members_with_tables;
-pub use shared_names::{lower_request, lower_shared_names, AmbiguousName, SharedNames};
+pub use shared_names::{
+    lower_request, lower_shared_names, AmbiguousName, InternalName, NameError, SharedNames,
+};
 pub use sql_gen::{expand, output_column_names};
 pub use types::{
     DimensionName, ExpandError, FactName, FanTrapError, MetricFanTrapError, MetricName,

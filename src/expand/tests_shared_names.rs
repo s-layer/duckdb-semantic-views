@@ -162,6 +162,14 @@ fn run(sql: &str, cols: &[String]) -> Result<Vec<String>, String> {
     Ok(rows)
 }
 
+/// The ambiguity `result` fails with.
+fn ambiguous<T: std::fmt::Debug>(result: Result<T, NameError>) -> AmbiguousName {
+    match result {
+        Err(NameError::Ambiguous(a)) => a,
+        other => panic!("expected an ambiguous name, got {other:?}"),
+    }
+}
+
 fn rows(rows: &[&str]) -> Result<Vec<String>, String> {
     Ok(rows.iter().map(ToString::to_string).collect())
 }
@@ -279,64 +287,99 @@ fn a_derived_metric_reads_qualified_shared_metrics() {
     );
 }
 
-// A table's own column of a shared name stays its column wherever the
-// expansion reads a column: in a dimension (the window one included) and in
-// a metric. Only a fact, another table's dimension named with its table, or a
-// metric in a metric names a member there (`graph::dim_refs`,
-// `facts::inline_facts`). Each case has a view of its own: a window member is
-// lowered for every query, so one would hide the others.
+// A table's own dimension of a shared name is that dimension in the table's
+// own expressions, bare or named with the table, and a member may read
+// another table's dimension named with its table (TECH-DEBT #116, Snowflake
+// fixture `refs`). Each dimension here is redefined to differ from its column,
+// so each answer shows which one was read. Each case has a view of its own: a
+// window member is lowered for every query, so one would hide the others.
+
+/// `def()` with `table`'s `region` dimension written as `expr`.
+fn with_region(mut def: SemanticViewDefinition, table: &str, expr: &str) -> SemanticViewDefinition {
+    let d = def
+        .dimensions
+        .iter_mut()
+        .find(|d| d.name == "region" && d.source_table.as_deref() == Some(table))
+        .expect("the fixture's region");
+    d.expr = expr.to_string();
+    def
+}
 
 #[test]
-fn a_window_dimension_partitions_by_its_tables_own_column() {
-    // Orders shipping to the order's region: US 2, EU 1.
-    let def = def().with_dimension(
-        "ship_count",
-        "COUNT(*) OVER (PARTITION BY o.region)",
+fn a_window_dimension_reads_its_tables_own_dimension() {
+    let def = with_region(def(), "o", "'r-' || region").with_dimension(
+        "ship_max",
+        "MAX(o.region) OVER ()",
         Some("o"),
     );
     assert_eq!(
-        outcome_of(&def, &["o.ship_count"], &["o.cnt"], None),
-        rows(&["1|1", "2|2"])
+        outcome_of(&def, &["o.ship_max"], &["o.cnt"], None),
+        rows(&["r-US|3"])
     );
 }
 
 #[test]
-fn a_dimension_reads_its_tables_own_column_bare() {
-    let def = def().with_dimension("region_lc", "lower(region)", Some("o"));
+fn a_dimension_reads_its_tables_own_dimension_bare() {
+    let def = with_region(def(), "o", "'r-' || region").with_dimension(
+        "region_lc",
+        "lower(region)",
+        Some("o"),
+    );
     assert_eq!(
         outcome_of(&def, &["o.region_lc"], &["o.cnt"], None),
-        rows(&["eu|1", "us|2"])
+        rows(&["r-eu|1", "r-us|2"])
     );
 }
 
 #[test]
-fn a_dimension_reads_its_tables_own_column_qualified() {
-    let def = def().with_dimension("region_uc", "upper(o.region)", Some("o"));
+fn a_dimension_reads_its_tables_own_dimension_qualified() {
+    let def = with_region(def(), "o", "'r-' || region").with_dimension(
+        "region_uc",
+        "upper(o.region)",
+        Some("o"),
+    );
     assert_eq!(
         outcome_of(&def, &["o.region_uc"], &["o.cnt"], None),
-        rows(&["EU|1", "US|2"])
+        rows(&["R-EU|1", "R-US|2"])
     );
 }
 
 #[test]
-fn a_metric_reads_its_tables_own_column() {
-    let def = def().with_metric("ship_regions", "COUNT(DISTINCT region)", Some("o"));
+fn a_dimension_of_a_shared_name_reads_its_own_column() {
+    // `o.region AS 'r-' || region`: its own name in its own expression is
+    // `o`'s column, not `c`'s dimension nor itself.
+    let def = with_region(def(), "o", "'r-' || region");
     assert_eq!(
-        outcome_of(&def, &[], &["o.ship_regions"], None),
-        rows(&["2"])
+        outcome_of(&def, &["o.region"], &["o.cnt"], None),
+        rows(&["r-EU|1", "r-US|2"])
     );
 }
 
 #[test]
-fn a_metric_reading_another_tables_column_is_refused_as_written() {
-    // As without a shared name: a metric reads its own table's columns, and
-    // `c.region` is `c`'s column here, not its dimension.
-    let mut def = def().with_metric("cust_regions", "COUNT(DISTINCT c.region)", Some("o"));
-    let err = crate::graph::check_for_create(&mut def).unwrap_err();
-    assert!(
-        err.message
-            .contains("metric 'cust_regions' references 'c.region', a column of table 'c'"),
-        "{err:?}"
+fn a_metric_reads_its_tables_own_dimension() {
+    let def = with_region(def(), "o", "'r-' || region").with_metric(
+        "ship_region",
+        "MAX(region)",
+        Some("o"),
+    );
+    assert_eq!(
+        outcome_of(&def, &[], &["o.ship_region"], None),
+        rows(&["r-US"])
+    );
+}
+
+#[test]
+fn a_metric_reads_another_tables_dimension_of_a_shared_name() {
+    // Orders 10, 11 of customer 1 (EU), 12 of customer 2 (US): `c`'s
+    // dimension, not `o`'s (US, EU, US).
+    let def = with_region(def(), "c", "'c-' || region").with_metric(
+        "cust_regions",
+        "STRING_AGG(c.region, ',' ORDER BY c.region)",
+        Some("o"),
+    );
+    assert_eq!(
+        outcome_of(&def, &[], &["o.cust_regions"], None),
+        rows(&["c-EU,c-EU,c-US"])
     );
 }
 
@@ -444,16 +487,70 @@ fn shared_members_take_internal_names_and_references_follow() {
 #[test]
 fn a_derived_metric_naming_a_shared_name_bare_is_refused() {
     let def = def().with_metric("bad", "total / 2", None);
-    let err = lower_shared_names(&def).unwrap_err();
+    let err = ambiguous(lower_shared_names(&def));
     assert_eq!(err.context.as_deref(), Some("derived metric 'bad'"));
     assert_eq!(err.tables, vec!["c".to_string(), "o".to_string()]);
     assert_eq!(err.choices(), "c.total or o.total");
 }
 
+/// `def()` with `o`'s `region` moved to a third table `s`, which orders
+/// reference: `region` is then on `c` and `s`, not on `o`.
+fn def_without_an_order_region() -> SemanticViewDefinition {
+    let mut def = def().with_table("s", "sn_s", &["s_id"]);
+    def.dimensions
+        .iter_mut()
+        .find(|d| d.name == "region" && d.source_table.as_deref() == Some("o"))
+        .expect("the fixture's region")
+        .source_table = Some("s".to_string());
+    def.joins.push(Join {
+        table: "s".to_string(),
+        from_alias: "o".to_string(),
+        fk_columns: vec!["s_id".to_string()],
+        ref_columns: vec!["s_id".to_string()],
+        name: Some("o_to_s".to_string()),
+        cardinality: Cardinality::ManyToOne,
+        asof: None,
+        range_end: None,
+        generated_name: false,
+    });
+    def
+}
+
+/// A name list names members, so a bare shared name that the metric's table
+/// holds no member of is ambiguous, as a query's would be.
+#[test]
+fn non_additive_by_a_shared_name_the_table_lacks_is_ambiguous() {
+    let mut def = def_without_an_order_region().with_metric("bal", "SUM(amount)", Some("o"));
+    def.metrics.last_mut().unwrap().non_additive_by = vec![crate::model::NonAdditiveDim {
+        dimension: "region".to_string(),
+        ..Default::default()
+    }];
+    let err = ambiguous(lower_shared_names(&def));
+    assert_eq!(err.context.as_deref(), Some("metric 'bal'"));
+    assert_eq!(err.choices(), "c.region or s.region");
+}
+
+#[test]
+fn a_window_partition_by_a_shared_name_the_table_lacks_is_ambiguous() {
+    let mut def = def_without_an_order_region().with_metric("run", "SUM(o.total)", Some("o"));
+    def.metrics.last_mut().unwrap().window_spec = Some(crate::model::WindowSpec {
+        window_function: "SUM".to_string(),
+        inner_metric: "o.total".to_string(),
+        extra_args: vec![],
+        excluding_dims: vec!["region".to_string()],
+        partition_dims: vec![],
+        order_by: vec![],
+        frame_clause: None,
+    });
+    let err = ambiguous(lower_shared_names(&def));
+    assert_eq!(err.context.as_deref(), Some("metric 'run'"));
+    assert_eq!(err.choices(), "c.region or s.region");
+}
+
 #[test]
 fn a_materialization_naming_a_shared_name_bare_is_refused() {
     let bare = def().with_materialization("m", "agg", &["region"], &["o.cnt"]);
-    let err = lower_shared_names(&bare).unwrap_err();
+    let err = ambiguous(lower_shared_names(&bare));
     assert_eq!(err.context.as_deref(), Some("materialization 'm'"));
     // Named with its table, an entry becomes the internal name, and the
     // table's column is the declared name.
@@ -639,9 +736,7 @@ fn query_text_lowering_skips_comments() {
 #[test]
 fn an_apostrophe_in_a_comment_hides_no_name() {
     let shared = SharedNames::of(&def()).unwrap();
-    let err = shared
-        .lower_query_text("o.region = 'x' -- customer's\nOR region = 'y'")
-        .unwrap_err();
+    let err = ambiguous(shared.lower_query_text("o.region = 'x' -- customer's\nOR region = 'y'"));
     assert_eq!(err.name, "region");
 }
 
@@ -689,4 +784,97 @@ fn shared_table_metrics_stay_on_their_datasets_in_the_ossie_export() {
         assert_eq!(names(&ds["metrics"]), ["cnt", "total"], "{yaml}");
     }
     assert_eq!(names(&doc["metrics"]), ["per_customer"], "{yaml}");
+}
+
+// --- An internal name is no name a statement can write (PR #400 review). ---
+
+fn assert_names_no_member(result: Result<Vec<String>, String>, written: &str, member: &str) {
+    match result {
+        Err(e) => assert!(
+            e.contains(&format!("'{written}', which names no member"))
+                && e.contains(&format!("name the member with its table: {member}")),
+            "expected '{written}' to name no member, got: {e}"
+        ),
+        Ok(rows) => panic!("expected '{written}' to name no member, got rows {rows:?}"),
+    }
+}
+
+#[test]
+fn an_internal_name_as_one_identifier_is_no_dimension() {
+    assert_names_no_member(
+        outcome(&["\"o.region\""], &["o.cnt"], None),
+        "\"o.region\"",
+        "o.region",
+    );
+}
+
+#[test]
+fn an_internal_name_as_one_identifier_is_no_metric() {
+    assert_names_no_member(
+        outcome(&["o.region"], &["\"O.CNT\""], None),
+        "\"O.CNT\"",
+        "o.cnt",
+    );
+}
+
+#[test]
+fn an_internal_name_as_one_identifier_is_no_member_in_the_predicate() {
+    assert_names_no_member(
+        outcome(&["o.region"], &["o.cnt"], Some("\"c.region\" = 'EU'")),
+        "\"c.region\"",
+        "c.region",
+    );
+}
+
+#[test]
+fn an_internal_name_as_one_identifier_is_no_expression_item() {
+    assert_names_no_member(
+        items_outcome(&def(), &["\"o.region\""], &["o.cnt"]),
+        "\"o.region\"",
+        "o.region",
+    );
+}
+
+#[test]
+fn a_member_expression_naming_an_internal_name_is_refused() {
+    let def = def().with_dimension("odd", "upper(\"o.region\")", Some("o"));
+    let err = lower_shared_names(&def).unwrap_err().to_string();
+    assert!(
+        err.contains("dimension 'odd' names '\"o.region\"', which names no member"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_internal_name_avoids_a_column_of_that_spelling() {
+    let mut def = def();
+    for (table, cols) in &mut def.table_columns {
+        if table == "c" {
+            cols.push("o.region".to_string());
+        }
+    }
+    let shared = SharedNames::of(&def).expect("the fixture shares names");
+    let internal: Vec<&str> = shared
+        .renames()
+        .filter(|((t, n), _)| t == "o" && n == "region")
+        .map(|(_, i)| i)
+        .collect();
+    assert_eq!(internal, ["\"o.region~2\""]);
+}
+
+#[test]
+fn an_error_names_shared_members_with_their_tables() {
+    let shared = SharedNames::of(&def()).expect("the fixture shares names");
+    let stored = lower_shared_names(&def()).unwrap().into_owned();
+    let err = expand("sn", &stored, &request(&["regoin"], &["o.cnt"], None)).unwrap_err();
+    assert_eq!(
+        shared.relabel(&err.to_string()),
+        "semantic view 'sn': unknown dimension 'regoin'. \
+         Available: [c.region, o.region, cust_region]"
+    );
+    // A lowered qualified reference (`o."o.region"`) reads as written too.
+    assert_eq!(
+        shared.relabel("reads o.\"o.region\" and \"c.cnt\""),
+        "reads o.region and c.cnt"
+    );
 }

@@ -227,9 +227,12 @@ pub(super) fn collect_fact_routes(
     // tables is walked from each.
     let mut seen: HashSet<(String, Option<String>)> = HashSet::new();
     let mut reached: Vec<(String, Option<String>)> = Vec::new();
-    let mut pending: Vec<(String, Option<String>)> =
-        vec![(expr.to_string(), own.map(str::to_ascii_lowercase))];
-    while let Some((current, referrer)) = pending.pop() {
+    // (expression, its table, the table that table is read through): a fact
+    // naming a fact of its own table reads it along the path its own value
+    // is read along, not from the metric's table.
+    let mut pending: Vec<(String, Option<String>, Option<String>)> =
+        vec![(expr.to_string(), own.map(str::to_ascii_lowercase), None)];
+    while let Some((current, referrer, referrer_via)) = pending.pop() {
         for fact in facts {
             let key = (fact.name.to_ascii_lowercase(), referrer.clone());
             if seen.contains(&key)
@@ -239,13 +242,18 @@ pub(super) fn collect_fact_routes(
             }
             seen.insert(key);
             let alias = fact.source_table.as_ref().map(|s| s.to_ascii_lowercase());
+            let via = if alias.is_some() && alias == referrer {
+                referrer_via.clone()
+            } else {
+                referrer.clone()
+            };
             if let Some(alias) = &alias {
-                let route = (alias.clone(), referrer.clone().filter(|r| r != alias));
+                let route = (alias.clone(), via.clone().filter(|r| r != alias));
                 if !reached.contains(&route) {
                     reached.push(route);
                 }
             }
-            pending.push((fact.expr.clone(), alias.or_else(|| referrer.clone())));
+            pending.push((fact.expr.clone(), alias.or_else(|| referrer.clone()), via));
         }
     }
     reached
@@ -1245,6 +1253,24 @@ pub(crate) fn collect_derived_metric_grain(
 mod tests {
     use super::*;
     use crate::model::{AccessModifier, Metric};
+
+    /// A fact on `r` read from `c`, which reads another fact of `r`: both are
+    /// read along `c`'s path to `r`, so `r` is reached through `c` only, not
+    /// also from the reading metric's own table.
+    #[test]
+    fn a_fact_read_through_a_fact_of_its_own_table_keeps_the_route() {
+        let fact = |name: &str, expr: &str| Fact {
+            name: name.to_string(),
+            expr: expr.to_string(),
+            source_table: Some("r".to_string()),
+            ..Default::default()
+        };
+        let facts = [fact("f1", "r.f2 * 1"), fact("f2", "r.region_name")];
+        assert_eq!(
+            collect_fact_routes("r.f1", Some("c"), &facts),
+            vec![("r".to_string(), Some("c".to_string()))]
+        );
+    }
 
     #[test]
     fn the_guard_names_the_shared_aggregates_but_not_the_unguarded_ones() {
