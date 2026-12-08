@@ -651,6 +651,19 @@ fn query_text_lowering_keeps_subqueries_and_wildcards() {
     );
 }
 
+/// A lambda's parameter is its own name in a query item or `WHERE` too, as in
+/// a member expression (`member_expression_references`): not a bare shared
+/// name, so not ambiguous.
+#[test]
+fn query_text_lowering_leaves_a_lambda_parameter_of_a_shared_name() {
+    let shared = SharedNames::of(&def()).unwrap();
+    let text = "list_transform([o.region], lambda region: region || '!')[1] = 'EU!'";
+    assert_eq!(
+        shared.lower_query_text(text).unwrap(),
+        "list_transform([o.\"o.region\"], lambda region: region || '!')[1] = 'EU!'"
+    );
+}
+
 /// A table may hold a member declared under the quoted name an internal name
 /// would take (`"o.region"`, `dotted_member_names.test`): the internal name
 /// steps aside, and each reference still reads its own member.
@@ -906,6 +919,18 @@ fn a_materialization_naming_two_members_of_one_name_is_refused() {
     // One member of each name is served as before.
     let mut one = def().with_materialization("m", "sn_agg", &["o.region"], &["c.cnt"]);
     crate::graph::check_for_create(&mut one).unwrap();
+    // A dimension and a metric of one name clash too: one column `tier`.
+    let mut kinds = def()
+        .with_dimension("tier", "region", Some("o"))
+        .with_metric("tier", "COUNT(*)", Some("c"))
+        .with_materialization("k", "sn_agg", &["o.tier"], &["c.tier"]);
+    let err = crate::graph::check_for_create(&mut kinds).unwrap_err();
+    assert!(
+        err.message
+            .starts_with("materialization 'k' names o.tier and c.tier"),
+        "{}",
+        err.message
+    );
 }
 
 /// A window metric whose inner metric is a shared metric written with its

@@ -30,7 +30,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::expr_tokens::{scan_references_outside_subqueries, IdentRef};
+use crate::expr_tokens::IdentRef;
 use crate::ident::normalize_ident_part;
 use crate::model::SemanticViewDefinition;
 
@@ -466,7 +466,8 @@ impl SharedNames {
 
     /// `text` (a query item, a name or a `WHERE` predicate) with each
     /// reference to a shared member written as the lowered view names it.
-    /// Names inside a subquery are its own, and are left alone.
+    /// Names inside a subquery, and a lambda's parameters, are its own, and
+    /// are left alone, as in a member expression.
     ///
     /// # Errors
     ///
@@ -478,7 +479,7 @@ impl SharedNames {
         }
         // A comment holds no names; blanking keeps every offset.
         let blanked = crate::util::blank_sql_comments(text);
-        let refs = scan_references_outside_subqueries(&blanked);
+        let refs = crate::query::expr_items::member_expression_references(&blanked);
         self.lower_refs(text, &refs, None, None, Reader::Members)
             .map_err(|u| self.unplaced(u, None))
     }
