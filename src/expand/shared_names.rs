@@ -109,25 +109,21 @@ enum Reader {
     /// A query, a list of member names, or a member of no table: every name
     /// of a member is that member.
     Members,
-    /// A dimension's expression, or a window fact's: a fact, and another
-    /// table's dimension named with its table (`graph::dim_refs`). Its own
-    /// table's dimension is its column, as before.
+    /// A dimension's or a fact's expression: a fact or a dimension, of its
+    /// own table or, named with its table, of another (`graph::dim_refs`,
+    /// Snowflake fixture `refs`). Its own name is its column.
     Dimension,
-    /// Any other fact's expression: a fact.
-    Fact,
-    /// A table metric's expression: a fact or a metric.
+    /// A table metric's expression: any member (fixture `refs` M1, X1).
     Metric,
 }
 
 impl Reader {
-    /// Whether this reader reads a reference to a member of `kind` (named
-    /// with another table when `cross`) as that member.
-    fn reads(self, kind: &str, cross: bool) -> bool {
+    /// Whether this reader reads a reference to a member of `kind` as that
+    /// member.
+    fn reads(self, kind: &str) -> bool {
         match self {
-            Self::Members => true,
-            Self::Dimension => kind == "fact" || (kind == "dimension" && cross),
-            Self::Fact => kind == "fact",
-            Self::Metric => kind != "dimension",
+            Self::Members | Self::Metric => true,
+            Self::Dimension => kind != "metric",
         }
     }
 }
@@ -136,14 +132,8 @@ impl Reader {
 enum Lowered {
     /// As written: it names no shared member.
     Keep,
-    /// This text in place of the reference, which names a member of `kind`;
-    /// `cross` when the reference names it with a table other than the
-    /// reader's.
-    To {
-        text: String,
-        kind: &'static str,
-        cross: bool,
-    },
+    /// This text in place of the reference, which names a member of `kind`.
+    To { text: String, kind: &'static str },
     /// A bare shared name the reader cannot place (its name key).
     Ambiguous(String),
 }
@@ -244,6 +234,20 @@ impl SharedNames {
         self.by_name.get(name_key)?.get(table_key)
     }
 
+    /// The name key of `name` when it is a bare shared name that `table`
+    /// holds no member of, which a name list of a member of `table` cannot
+    /// place.
+    fn foreign_bare_name(&self, name: &str, table: Option<&str>) -> Option<String> {
+        let parts = crate::ident::parse_qualified_identifier_with_quoting(name).ok()?;
+        let [(part, quoted)] = parts.as_slice() else {
+            return None;
+        };
+        let key = part_key(part, *quoted);
+        let on = self.by_name.get(&key)?;
+        let own = table.map(normalize_ident_part);
+        (!own.is_some_and(|t| on.contains_key(&t))).then_some(key)
+    }
+
     /// Each shared member as `((table key, name key), internal name)`.
     pub fn renames(&self) -> impl Iterator<Item = ((String, String), &str)> + '_ {
         self.by_name.iter().flat_map(|(name_key, on)| {
@@ -332,7 +336,6 @@ impl SharedNames {
                             .map_or(Lowered::Keep, |h| Lowered::To {
                                 text: h.internal.clone(),
                                 kind: h.kind,
-                                cross: false,
                             })
                     }
                     None => Lowered::Ambiguous(key),
@@ -343,12 +346,10 @@ impl SharedNames {
                     return Lowered::Keep;
                 };
                 let qualifier = part_key(qualifier, *qq);
-                let cross = table.is_none_or(|t| normalize_ident_part(t) != qualifier);
                 self.holder(&qualifier, &part_key(name, *nq))
                     .map_or(Lowered::Keep, |h| Lowered::To {
                         text: format!("{}.{}", &text[..dot], h.internal),
                         kind: h.kind,
-                        cross,
                     })
             }
             _ => Lowered::Keep,
@@ -388,7 +389,7 @@ impl SharedNames {
             let replacement = match self.lower_ref(&r.raw[..member_end], table) {
                 Lowered::Keep => continue,
                 Lowered::Ambiguous(key) => return Err(key),
-                Lowered::To { kind, cross, .. } if !reader.reads(kind, cross) => continue,
+                Lowered::To { kind, .. } if !reader.reads(kind) => continue,
                 Lowered::To { text, .. } => text,
             };
             let names_itself = this.is_some_and(|me| {
@@ -514,6 +515,60 @@ impl std::fmt::Display for AmbiguousName {
 pub fn lower_shared_names(
     def: &SemanticViewDefinition,
 ) -> Result<Cow<'_, SemanticViewDefinition>, AmbiguousName> {
+    Ok(with_bare_inner_metrics(lower_shared(def)?))
+}
+
+/// `def` with a window metric's inner metric written with its table
+/// (`SUM(o.total) OVER (...)`, as Snowflake writes it) named by the metric's
+/// stored name, which is how the expansion looks it up. Every other window
+/// slot names a dimension, which the lookups take with its table already.
+fn with_bare_inner_metrics(
+    def: Cow<'_, SemanticViewDefinition>,
+) -> Cow<'_, SemanticViewDefinition> {
+    let stored = |inner: &str| -> Option<String> {
+        // A metric stored under the whole text is that metric.
+        if def
+            .metrics
+            .iter()
+            .any(|m| crate::ident::ident_matches(&m.name, inner))
+        {
+            return None;
+        }
+        let parts = crate::ident::parse_qualified_identifier(inner).ok()?;
+        let [table, name] = parts.as_slice() else {
+            return None;
+        };
+        def.metrics
+            .iter()
+            .find(|m| {
+                m.source_table
+                    .as_deref()
+                    .is_some_and(|t| crate::ident::ident_matches(t, table))
+                    && crate::ident::ident_matches(&m.name, name)
+            })
+            .map(|m| m.name.clone())
+    };
+    let renames: Vec<(usize, String)> = def
+        .metrics
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| Some((i, stored(&m.window_spec.as_ref()?.inner_metric)?)))
+        .collect();
+    if renames.is_empty() {
+        return def;
+    }
+    let mut out = def.into_owned();
+    for (i, name) in renames {
+        if let Some(ws) = &mut out.metrics[i].window_spec {
+            ws.inner_metric = name;
+        }
+    }
+    Cow::Owned(out)
+}
+
+fn lower_shared(
+    def: &SemanticViewDefinition,
+) -> Result<Cow<'_, SemanticViewDefinition>, AmbiguousName> {
     let Some(shared) = SharedNames::of(def) else {
         return Ok(Cow::Borrowed(def));
     };
@@ -559,12 +614,7 @@ pub fn lower_shared_names(
         let t = table.as_deref();
         let this = internal_of(&f.name, t);
         let what = || format!("fact '{}'", f.name);
-        let reader = if crate::expr_tokens::has_window_call(&f.expr) {
-            Reader::Dimension
-        } else {
-            Reader::Fact
-        };
-        f.expr = expr(&f.expr, t, this.as_deref(), reader, &what)?;
+        f.expr = expr(&f.expr, t, this.as_deref(), Reader::Dimension, &what)?;
         if let Some(internal) = this {
             f.name = internal;
         }
@@ -581,7 +631,14 @@ pub fn lower_shared_names(
             }
         };
         m.expr = expr(&m.expr, t, this.as_deref(), Reader::Metric, &what)?;
-        let name = |n: &str| expr(n, t, None, Reader::Members, &what);
+        // A name list names members: a bare shared name is the metric's own
+        // table's member, and one its table does not hold is ambiguous.
+        let name = |n: &str| {
+            if let Some(key) = shared.foreign_bare_name(n, t) {
+                return Err(shared.ambiguous(&key, Some(what())));
+            }
+            expr(n, t, None, Reader::Members, &what)
+        };
         for nad in &mut m.non_additive_by {
             nad.dimension = name(&nad.dimension)?;
         }

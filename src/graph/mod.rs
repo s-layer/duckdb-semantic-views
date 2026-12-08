@@ -22,7 +22,10 @@ pub(crate) use cardinality::infer_cardinality;
 pub(crate) use derived_metrics::aggregate_name;
 pub use derived_metrics::{contains_aggregate_function, validate_derived_metrics};
 pub use dim_refs::validate_dimension_references;
-pub(crate) use dim_refs::{dimension_references, window_fact_references};
+pub(crate) use dim_refs::{
+    dimension_references, dimension_spans, fact_references, has_member_dimension_references,
+    metric_references,
+};
 pub use facts::{find_fact_references, validate_facts};
 pub use lod::validate_lod;
 pub use member_exprs::validate_member_expressions;

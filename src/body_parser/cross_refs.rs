@@ -143,7 +143,9 @@ fn validate_window_references(dimensions: &[Dimension], metrics: &[Metric]) -> R
                 ));
             }
         }
-        if !met_names.iter().any(|n| ident_matches(n, &ws.inner_metric)) {
+        // As every other window slot, the inner metric may carry its table
+        // (`SUM(o.total) OVER (...)`), as in Snowflake.
+        if !metric_exists(metrics, &ws.inner_metric) {
             return Err(with_suggestion(
                 format!(
                     "Window metric '{}': inner metric '{}' not found in semantic view metrics.",
@@ -158,7 +160,7 @@ fn validate_window_references(dimensions: &[Dimension], metrics: &[Metric]) -> R
         // query refuses one too (`ExpandError::WindowOverWindow`).
         if metrics
             .iter()
-            .any(|m| m.is_window() && ident_matches(&m.name, &ws.inner_metric))
+            .any(|m| m.is_window() && metric_exists(std::slice::from_ref(m), &ws.inner_metric))
         {
             return Err(format!(
                 "Window metric '{}': inner metric '{}' is itself a window function metric. \

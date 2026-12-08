@@ -1179,7 +1179,12 @@ impl SemanticViewDefinition {
     /// whichever member was declared first for either.
     #[must_use]
     pub fn required_schema_version(&self) -> u32 {
-        if crate::expand::SharedNames::of(self).is_some() {
+        // A member reading a dimension of its own table, or a plain fact or a
+        // metric reading another table's: an older reader reads the column,
+        // or refuses the view.
+        if crate::expand::SharedNames::of(self).is_some()
+            || crate::graph::has_member_dimension_references(self)
+        {
             return 5;
         }
         // Phase 8.3: a window fact's reference to another table's dimension
@@ -1191,7 +1196,7 @@ impl SemanticViewDefinition {
         // as written.
         if !crate::graph::dimension_references(self).is_empty()
             || crate::graph::lod::has_lod(self)
-            || !crate::graph::window_fact_references(self).is_empty()
+            || !crate::graph::fact_references(self).is_empty()
             || self
                 .joins
                 .iter()

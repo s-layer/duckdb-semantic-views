@@ -279,64 +279,99 @@ fn a_derived_metric_reads_qualified_shared_metrics() {
     );
 }
 
-// A table's own column of a shared name stays its column wherever the
-// expansion reads a column: in a dimension (the window one included) and in
-// a metric. Only a fact, another table's dimension named with its table, or a
-// metric in a metric names a member there (`graph::dim_refs`,
-// `facts::inline_facts`). Each case has a view of its own: a window member is
-// lowered for every query, so one would hide the others.
+// A table's own dimension of a shared name is that dimension in the table's
+// own expressions, bare or named with the table, and a member may read
+// another table's dimension named with its table (TECH-DEBT #116, Snowflake
+// fixture `refs`). Each dimension here is redefined to differ from its column,
+// so each answer shows which one was read. Each case has a view of its own: a
+// window member is lowered for every query, so one would hide the others.
+
+/// `def()` with `table`'s `region` dimension written as `expr`.
+fn with_region(mut def: SemanticViewDefinition, table: &str, expr: &str) -> SemanticViewDefinition {
+    let d = def
+        .dimensions
+        .iter_mut()
+        .find(|d| d.name == "region" && d.source_table.as_deref() == Some(table))
+        .expect("the fixture's region");
+    d.expr = expr.to_string();
+    def
+}
 
 #[test]
-fn a_window_dimension_partitions_by_its_tables_own_column() {
-    // Orders shipping to the order's region: US 2, EU 1.
-    let def = def().with_dimension(
-        "ship_count",
-        "COUNT(*) OVER (PARTITION BY o.region)",
+fn a_window_dimension_reads_its_tables_own_dimension() {
+    let def = with_region(def(), "o", "'r-' || region").with_dimension(
+        "ship_max",
+        "MAX(o.region) OVER ()",
         Some("o"),
     );
     assert_eq!(
-        outcome_of(&def, &["o.ship_count"], &["o.cnt"], None),
-        rows(&["1|1", "2|2"])
+        outcome_of(&def, &["o.ship_max"], &["o.cnt"], None),
+        rows(&["r-US|3"])
     );
 }
 
 #[test]
-fn a_dimension_reads_its_tables_own_column_bare() {
-    let def = def().with_dimension("region_lc", "lower(region)", Some("o"));
+fn a_dimension_reads_its_tables_own_dimension_bare() {
+    let def = with_region(def(), "o", "'r-' || region").with_dimension(
+        "region_lc",
+        "lower(region)",
+        Some("o"),
+    );
     assert_eq!(
         outcome_of(&def, &["o.region_lc"], &["o.cnt"], None),
-        rows(&["eu|1", "us|2"])
+        rows(&["r-eu|1", "r-us|2"])
     );
 }
 
 #[test]
-fn a_dimension_reads_its_tables_own_column_qualified() {
-    let def = def().with_dimension("region_uc", "upper(o.region)", Some("o"));
+fn a_dimension_reads_its_tables_own_dimension_qualified() {
+    let def = with_region(def(), "o", "'r-' || region").with_dimension(
+        "region_uc",
+        "upper(o.region)",
+        Some("o"),
+    );
     assert_eq!(
         outcome_of(&def, &["o.region_uc"], &["o.cnt"], None),
-        rows(&["EU|1", "US|2"])
+        rows(&["R-EU|1", "R-US|2"])
     );
 }
 
 #[test]
-fn a_metric_reads_its_tables_own_column() {
-    let def = def().with_metric("ship_regions", "COUNT(DISTINCT region)", Some("o"));
+fn a_dimension_of_a_shared_name_reads_its_own_column() {
+    // `o.region AS 'r-' || region`: its own name in its own expression is
+    // `o`'s column, not `c`'s dimension nor itself.
+    let def = with_region(def(), "o", "'r-' || region");
     assert_eq!(
-        outcome_of(&def, &[], &["o.ship_regions"], None),
-        rows(&["2"])
+        outcome_of(&def, &["o.region"], &["o.cnt"], None),
+        rows(&["r-EU|1", "r-US|2"])
     );
 }
 
 #[test]
-fn a_metric_reading_another_tables_column_is_refused_as_written() {
-    // As without a shared name: a metric reads its own table's columns, and
-    // `c.region` is `c`'s column here, not its dimension.
-    let mut def = def().with_metric("cust_regions", "COUNT(DISTINCT c.region)", Some("o"));
-    let err = crate::graph::check_for_create(&mut def).unwrap_err();
-    assert!(
-        err.message
-            .contains("metric 'cust_regions' references 'c.region', a column of table 'c'"),
-        "{err:?}"
+fn a_metric_reads_its_tables_own_dimension() {
+    let def = with_region(def(), "o", "'r-' || region").with_metric(
+        "ship_region",
+        "MAX(region)",
+        Some("o"),
+    );
+    assert_eq!(
+        outcome_of(&def, &[], &["o.ship_region"], None),
+        rows(&["r-US"])
+    );
+}
+
+#[test]
+fn a_metric_reads_another_tables_dimension_of_a_shared_name() {
+    // Orders 10, 11 of customer 1 (EU), 12 of customer 2 (US): `c`'s
+    // dimension, not `o`'s (US, EU, US).
+    let def = with_region(def(), "c", "'c-' || region").with_metric(
+        "cust_regions",
+        "STRING_AGG(c.region, ',' ORDER BY c.region)",
+        Some("o"),
+    );
+    assert_eq!(
+        outcome_of(&def, &[], &["o.cust_regions"], None),
+        rows(&["c-EU,c-EU,c-US"])
     );
 }
 
@@ -448,6 +483,60 @@ fn a_derived_metric_naming_a_shared_name_bare_is_refused() {
     assert_eq!(err.context.as_deref(), Some("derived metric 'bad'"));
     assert_eq!(err.tables, vec!["c".to_string(), "o".to_string()]);
     assert_eq!(err.choices(), "c.total or o.total");
+}
+
+/// `def()` with `o`'s `region` moved to a third table `s`, which orders
+/// reference: `region` is then on `c` and `s`, not on `o`.
+fn def_without_an_order_region() -> SemanticViewDefinition {
+    let mut def = def().with_table("s", "sn_s", &["s_id"]);
+    def.dimensions
+        .iter_mut()
+        .find(|d| d.name == "region" && d.source_table.as_deref() == Some("o"))
+        .expect("the fixture's region")
+        .source_table = Some("s".to_string());
+    def.joins.push(Join {
+        table: "s".to_string(),
+        from_alias: "o".to_string(),
+        fk_columns: vec!["s_id".to_string()],
+        ref_columns: vec!["s_id".to_string()],
+        name: Some("o_to_s".to_string()),
+        cardinality: Cardinality::ManyToOne,
+        asof: None,
+        range_end: None,
+        generated_name: false,
+    });
+    def
+}
+
+/// A name list names members, so a bare shared name that the metric's table
+/// holds no member of is ambiguous, as a query's would be.
+#[test]
+fn non_additive_by_a_shared_name_the_table_lacks_is_ambiguous() {
+    let mut def = def_without_an_order_region().with_metric("bal", "SUM(amount)", Some("o"));
+    def.metrics.last_mut().unwrap().non_additive_by = vec![crate::model::NonAdditiveDim {
+        dimension: "region".to_string(),
+        ..Default::default()
+    }];
+    let err = lower_shared_names(&def).unwrap_err();
+    assert_eq!(err.context.as_deref(), Some("metric 'bal'"));
+    assert_eq!(err.choices(), "c.region or s.region");
+}
+
+#[test]
+fn a_window_partition_by_a_shared_name_the_table_lacks_is_ambiguous() {
+    let mut def = def_without_an_order_region().with_metric("run", "SUM(o.total)", Some("o"));
+    def.metrics.last_mut().unwrap().window_spec = Some(crate::model::WindowSpec {
+        window_function: "SUM".to_string(),
+        inner_metric: "o.total".to_string(),
+        extra_args: vec![],
+        excluding_dims: vec!["region".to_string()],
+        partition_dims: vec![],
+        order_by: vec![],
+        frame_clause: None,
+    });
+    let err = lower_shared_names(&def).unwrap_err();
+    assert_eq!(err.context.as_deref(), Some("metric 'run'"));
+    assert_eq!(err.choices(), "c.region or s.region");
 }
 
 #[test]

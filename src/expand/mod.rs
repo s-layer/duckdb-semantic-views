@@ -71,6 +71,8 @@ mod tests_home_anchoring;
 // Pins ROWS (executes the SQL in-memory), so gated the same way.
 #[cfg(test)]
 mod tests_join_emission_regression;
+#[cfg(all(test, not(feature = "extension")))]
+mod tests_member_refs;
 #[cfg(test)]
 mod tests_per_grain;
 #[cfg(all(test, not(feature = "extension")))]
