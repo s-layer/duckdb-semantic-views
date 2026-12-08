@@ -31,3 +31,7 @@ Accuracy method: every SQL block on the new page and the new section was run in 
 | how-to/dimension-references.rst | New section | Facts and metrics reading another table's dimension (#401) had no how-to, and the changed meaning of an own-table dimension name had no note. | Section and `versionchanged` note added. |
 | how-to/shared-member-names.rst (new) | Whole page | #400 had reference coverage only. | New how-to, linked from the how-to index, navbar and home page. |
 | README.md; docs/index.rst; docs/conf.py | Feature list, intro, navbar | No Ossie, no shared names; Ossie how-tos missing from the navbar. | Entries added. |
+
+## Navigation (requested in review)
+
+The how-to section had grown to 24 flat entries in the navbar menu. They are now in five groups, each with its own page (`tables-and-relationships`, `defining-members`, `advanced-metrics`, `querying`, `managing-views`); the navbar lists the groups and the sidebar nests the articles under them. Article files and URLs are unchanged, so existing links still work.
