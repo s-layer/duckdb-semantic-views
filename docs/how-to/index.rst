@@ -1,5 +1,5 @@
 .. meta::
-   :description: Goal-oriented guides for standard-SQL queries, view variables, tables defined by a query, CREATE OR ALTER, FACTS, derived metrics, role-playing dimensions, fan trap and multi-grain resolution, ASOF and range relationships, many-to-many relationships, dimension references, data source connectivity, query filtering, metadata annotations, semi-additive metrics, window metrics, LOD expressions, wildcard selection, fact queries, materializations, YAML definitions, and Ossie export and import
+   :description: Goal-oriented guides for standard-SQL queries, view variables, tables defined by a query, CREATE OR ALTER, FACTS, derived metrics, role-playing dimensions, fan trap and multi-grain resolution, ASOF and range relationships, many-to-many relationships, dimension references, member names shared by two tables, data source connectivity, query filtering, metadata annotations, semi-additive metrics, window metrics, LOD expressions, wildcard selection, fact queries, materializations, YAML definitions, and Ossie export and import
 
 .. _how-to-guides:
 
@@ -17,7 +17,8 @@ Goal-oriented guides for specific tasks with DuckDB Semantic Views.
 - :ref:`howto-fan-traps` -- See how a metric grouped below its grain is counted, which queries still raise the fan trap error, and how to fix them.
 - :ref:`howto-asof-range` -- Join each row to the record in effect at its date, or to the period that holds it, with ASOF and range relationships.
 - :ref:`howto-many-to-many` -- Group a metric by a dimension linked many-to-many, through a bridge table or directly on a non-key column, counting each row once per group.
-- :ref:`howto-dimension-references` -- Write a dimension as a dimension of a table its table references, such as an order's region read through its customer.
+- :ref:`howto-dimension-references` -- Write a dimension as a dimension of a table its table references, such as an order's region read through its customer, and read one in a fact or metric.
+- :ref:`howto-shared-names` -- Give two tables a dimension, fact or metric of one name, such as where an order ships and where its customer lives, and query each by its table.
 - :ref:`howto-query-tables` -- Make a ``TABLES`` entry a query that joins, filters or pre-aggregates source tables inside the view.
 
 **Advanced Metrics**
@@ -54,6 +55,7 @@ Goal-oriented guides for specific tasks with DuckDB Semantic Views.
    asof-and-range-relationships
    many-to-many-relationships
    dimension-references
+   shared-member-names
    query-defined-tables
    data-sources
    filtering

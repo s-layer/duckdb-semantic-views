@@ -101,7 +101,12 @@ html_theme_options = {
                 {
                     "title": "Dimension References",
                     "url": "how-to/dimension-references",
-                    "summary": "Write a dimension as a dimension of a table its table references",
+                    "summary": "Read a dimension of a table its table references, in a dimension, fact or metric",
+                },
+                {
+                    "title": "Shared Member Names",
+                    "url": "how-to/shared-member-names",
+                    "summary": "Give two tables a dimension, fact or metric of one name and query each by its table",
                 },
                 {
                     "title": "Tables Defined by a Query",
@@ -167,6 +172,16 @@ html_theme_options = {
                     "title": "YAML Definitions",
                     "url": "how-to/yaml-definitions",
                     "summary": "Export and import semantic view definitions as YAML",
+                },
+                {
+                    "title": "Ossie Export",
+                    "url": "how-to/ossie-export",
+                    "summary": "Export a view as an Apache Ossie document for other semantic-layer tools",
+                },
+                {
+                    "title": "Ossie Import",
+                    "url": "how-to/ossie-import",
+                    "summary": "Create a view from an Apache Ossie document written by any tool",
                 },
                 {
                     "title": "CREATE OR ALTER",

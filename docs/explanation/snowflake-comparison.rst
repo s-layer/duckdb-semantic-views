@@ -11,11 +11,13 @@ DuckDB Semantic Views is modeled on Snowflake's ``CREATE SEMANTIC VIEW`` SQL DDL
 
 .. note::
 
-   Snowflake has two distinct interfaces for semantic views: the SQL DDL (``CREATE SEMANTIC VIEW``)
-   and the older YAML spec (``CREATE SEMANTIC VIEW FROM YAML``, designed for Cortex Analyst).
-   All comparisons on this page target the SQL DDL interface only. The YAML spec includes
-   concepts like ``time_dimensions``, ``custom_instructions``, and ``sample_values`` that
-   exist to serve the AI SQL generation layer and have no equivalent in the SQL DDL.
+   Snowflake has two interfaces for semantic views: the SQL DDL (``CREATE SEMANTIC VIEW``)
+   and a YAML spec, read by the ``SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML`` procedure and written by
+   ``SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW``, which grew out of Cortex Analyst's semantic models.
+   All comparisons on this page target the SQL DDL interface. The YAML spec has a few concepts the
+   DDL writes another way, such as ``time_dimensions``; Cortex Analyst's ``custom_instructions``
+   and ``sample_values`` have DDL forms too (``AI_SQL_GENERATION`` and
+   ``SAMPLE_VALUES`` on a member), and this extension accepts them. See :ref:`explanation-sf-yaml`.
 
 
 .. _explanation-sf-concepts:
@@ -740,7 +742,7 @@ Snowflake ``CREATE SEMANTIC VIEW`` features that are commonly asked about, and w
 A Note on Snowflake's YAML Spec
 ================================
 
-Snowflake's `YAML-based semantic view definition <https://docs.snowflake.com/en/user-guide/views-semantic/semantic-view-yaml-spec>`_ (``CREATE SEMANTIC VIEW FROM YAML``) is a separate interface designed for Cortex Analyst, Snowflake's AI SQL generation layer. The YAML spec includes concepts that do not exist in the SQL DDL:
+Snowflake's `YAML-based semantic view definition <https://docs.snowflake.com/en/user-guide/views-semantic/semantic-view-yaml-spec>`_ (read by the ``SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML`` procedure, written by ``SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW``) is a separate interface that grew out of Cortex Analyst, Snowflake's AI SQL generation layer. The YAML spec includes concepts that do not exist in the SQL DDL:
 
 - ``time_dimensions`` with granularity controls (the SQL DDL uses regular dimensions with ``date_trunc()``)
 

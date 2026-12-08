@@ -1,18 +1,18 @@
 # Editor Report
 
-**Generated:** 2026-12-06
-**Scope:** v0.21.0 docs pass: pages that show `SHOW SEMANTIC *` or `DESCRIBE SEMANTIC VIEW` output (changed by #380), and CHANGELOG.md
-**Files reviewed:** 38 docs pages that run `SHOW SEMANTIC` or `DESCRIBE SEMANTIC`, README.md, CHANGELOG.md
-**Changes made:** 3
+**Generated:** 2026-12-08
+**Scope:** v0.22.0 docs pass: the Ossie, YAML and Snowflake-comparison pages, the dimension-references how-to, the new shared-names how-to, README.md and CHANGELOG.md
+**Files reviewed:** 11 docs pages, README.md, CHANGELOG.md
+**Changes made:** 6
   - BLOCKING: 2
-  - SUGGESTION: 1
+  - SUGGESTION: 4
   - NITPICK: 0
 
 ## Summary
 
-v0.21.0 is a fix release: tables named by alias in `SHOW` / `DESCRIBE` (#380), quoted dotted member names (#384), DuckDB 2.0.1 (#385) and non-ASCII dollar-quote tags (#389). #380 updated the reference pages it changed. Two pages still showed `DESCRIBE` naming physical tables (the ASOF/range how-to and two examples on the `DESCRIBE` reference page, found by review), and the CHANGELOG's DuckDB line said only that the pin moved. #381 (window inner-query name check) needs no entry: `CREATE` cannot store the names it guards against, only the internal expand API can. No INTERNAL NOTES blocks were present.
+v0.22.0 adds Apache Ossie export and import (#397, #398), member names shared by two tables (#400) and member expressions that read dimensions by name (#401). The reference pages landed with the PRs; the gaps were in how-tos, navigation and the pages that describe the YAML formats. No INTERNAL NOTES blocks were present.
 
-Accuracy method: every page that runs `SHOW SEMANTIC` or `DESCRIBE SEMANTIC` had its SQL blocks run in order with the DuckDB 2.0.1 Python package against a debug build of main (`bd9bccc`), and each result table that follows such a statement compared cell by cell. Pages whose blocks do not create their own tables (the reference pages, materializations, metadata annotations) were checked by listing every `TABLE`, `REF_TABLE`, `table_name` and `parent_entity` cell in their output tables against their `TABLES` aliases, and the two stale examples were re-run against the build. The examples run in CI (`just test-examples`) and are green on main.
+Accuracy method: every SQL block on the new page and the new section was run in order with the DuckDB 2.0.1 Python package against a debug build of the #402 branch, and each result table and error text was taken from that run. The `versionchanged` claim (a dimension named after its column used to read the column) was run against the v0.21.0 registry build. The new example runs in CI (`just test-examples`) and passes against the same build. `sphinx-build -W` is clean.
 
 ---
 
@@ -20,11 +20,14 @@ Accuracy method: every page that runs `SHOW SEMANTIC` or `DESCRIBE SEMANTIC` had
 
 | File | Section | Description | Fix |
 |------|---------|-------------|-----|
-| how-to/asof-and-range-relationships.rst | Inspect the Relationship | `DESCRIBE` output showed `TABLE signups` and `REF_TABLE campaigns`; since #380 these name the aliases, `s` and `c`. | Rows replaced with the build's output. |
-| reference/describe-semantic-view.rst | Only the dimensions; relationships of the `shop` view | `TABLE orders` for `region`, and `TABLE orders` / `REF_TABLE customers` for `order_customer`; the build prints `o`, and `o` / `c`. | Cells replaced with the build's output. |
+| explanation/snowflake-comparison.rst | Note; A Note on Snowflake's YAML Spec | Named Snowflake's YAML interface `CREATE SEMANTIC VIEW FROM YAML` (it is the `SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML` procedure, with `SYSTEM$READ_YAML_FROM_SEMANTIC_VIEW` for export) and said `custom_instructions` and `sample_values` have no DDL equivalent (they do: `AI_SQL_GENERATION`, `SAMPLE_VALUES`). | Procedures named; DDL forms named. |
+| how-to/ossie-export.rst; reference/read-ossie-yaml-from-semantic-view.rst | What other tools keep; warning | Release review F4: a metric reading another table's dimension lands on that table for a reader ignoring the extension, and 0.1.1 writes two model metrics of one name for shared metric names. | Both cases listed. |
 
 ## SUGGESTION
 
 | File | Section | Description | Fix |
 |------|---------|-------------|-----|
-| CHANGELOG.md | Unreleased, Changed | "DuckDB version pin bumped to `v2.0.1`" didn't say why a user would care: the registry had no build for 2.0.1. | States that the release is built for 2.0.1 and that installing on 2.0.1 failed before. |
+| how-to/yaml-definitions.rst; reference/yaml-format.rst | Intro | Didn't say the YAML is this extension's own format, so readers expected Snowflake YAML to load. | Note added, pointing to Ossie for moving models. |
+| how-to/dimension-references.rst | New section | Facts and metrics reading another table's dimension (#401) had no how-to, and the changed meaning of an own-table dimension name had no note. | Section and `versionchanged` note added. |
+| how-to/shared-member-names.rst (new) | Whole page | #400 had reference coverage only. | New how-to, linked from the how-to index, navbar and home page. |
+| README.md; docs/index.rst; docs/conf.py | Feature list, intro, navbar | No Ossie, no shared names; Ossie how-tos missing from the navbar. | Entries added. |

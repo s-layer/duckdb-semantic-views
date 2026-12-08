@@ -120,7 +120,7 @@ Everything else goes in the extension entry of the object it belongs to, under t
 
 .. warning::
 
-   A tool that ignores the extension sees the core only, and some of what the extension holds changes a query's answer. Such a tool reads an ASOF or range relationship as an equality join on all its columns, a many-to-many relationship as many-to-one, and a semi-additive or window metric as its plain expression. Check what a tool keeps before relying on numbers it computes from the export.
+   A tool that ignores the extension sees the core only, and some of what the extension holds changes a query's answer. Such a tool reads an ASOF or range relationship as an equality join on all its columns, a many-to-many relationship as many-to-one, and a semi-additive or window metric as its plain expression. It also reads a metric that reads another table's dimension as a metric of that other table, and, in 0.1.1, finds two model-level metrics of one name where two tables each declare a metric of that name (see :ref:`howto-ossie-export-reader`). Check what a tool keeps before relying on numbers it computes from the export.
 
 
 .. _ref-read-ossie-yaml-examples:

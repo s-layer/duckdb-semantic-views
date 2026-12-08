@@ -48,8 +48,10 @@ Some of that rest changes the numbers a query returns. A tool that ignores the e
 
 - an :ref:`ASOF or range relationship <howto-asof-range>` as an equality join on its columns,
 - a :ref:`many-to-many relationship <howto-many-to-many>` as many-to-one,
-- a :ref:`semi-additive <howto-semi-additive>` or :ref:`window <howto-window-metrics>` metric as its plain expression, and
-- a metric with ``USING`` without its choice of relationship.
+- a :ref:`semi-additive <howto-semi-additive>` or :ref:`window <howto-window-metrics>` metric as its plain expression,
+- a metric with ``USING`` without its choice of relationship,
+- a metric that reads another table's dimension (``o.tiers AS COUNT(DISTINCT c.tier)``) as a metric of that other table, since Ossie writes it at model level with its own table only in the extension, so a metric that sums per row of its own table (``SUM(LENGTH(c.tier))``) counts each customer once rather than once per order, and
+- in 0.1.1, two metrics that two tables each declare under one name (``o.total`` and ``c.total``) as two model-level metrics of one name, which Ossie requires to be unique. A strict reader, this extension's own import included, refuses the document without the extension. The 0.3.0 draft scopes metrics to their dataset, so it has no such clash.
 
 It also misses :ref:`LOD <howto-lod>` facts and dimensions, which belong to no table, and Ossie has no model-level field to hold them. If the view uses any of these, compare a few answers in the other tool with the same queries here before relying on it.
 
