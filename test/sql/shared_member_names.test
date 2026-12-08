@@ -150,6 +150,20 @@ SELECT region, AGG(o.cnt) FROM sm GROUP BY region;
 ----
 ambiguous name 'region'
 
+# A lambda's parameter named like a shared member is the lambda's own, in a
+# query's WHERE and expression items as in a member expression.
+query TI rowsort
+SELECT region, cnt FROM semantic_view('sm', dimensions := ['o.region'], metrics := ['o.cnt'],
+    where_clause := 'list_transform([o.region], lambda region: region || ''!'')[1] = ''US!''');
+----
+US	2
+
+query TI rowsort
+SELECT bang, cnt FROM semantic_view('sm', dimensions := ['list_transform([o.region], lambda region: lower(region))[1] AS bang'], metrics := ['o.cnt']);
+----
+eu	1
+us	2
+
 # ========================================
 # Each table's expressions read their own member (fixture M1, R4).
 # ========================================

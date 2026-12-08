@@ -1326,8 +1326,9 @@ fn follows_an_operand(text: &str, at: usize) -> bool {
 /// The names a member expression `text` (comments blanked) reads from its
 /// view: [`scan_references`] without a name inside a subquery, which is the
 /// subquery's own column, or one a lambda binds. Every pass that reads which
-/// members an expression names (`graph::dim_refs`,
-/// `expand::shared_names`) scans with this, so they agree.
+/// members an expression or a query's text names (`graph::dim_refs`,
+/// `expand::shared_names`, also for query items and `WHERE`) scans with this,
+/// so they agree.
 pub(crate) fn member_expression_references(text: &str) -> Vec<IdentRef<'_>> {
     let lambdas = lambda_scopes(text);
     crate::expr_tokens::scan_references_outside_subqueries(text)
