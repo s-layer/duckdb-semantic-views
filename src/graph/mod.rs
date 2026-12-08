@@ -151,10 +151,19 @@ pub fn check_for_create(
     let declared_many_to_many = crate::expand::has_many_to_many(def);
     let shared = crate::expand::lower_shared_names(def)
         .map_err(|e| crate::errors::ParseError::positionless(e.to_string()))?;
+    let names = crate::expand::SharedNames::of(def);
+    // A materialization's table has one column per name, so it cannot hold
+    // two members of one name (`o.region`, `c.region`).
+    if let Some(clash) = names
+        .as_ref()
+        .and_then(|n| n.materialization_column_clash(&shared))
+    {
+        return Err(crate::errors::ParseError::positionless(clash));
+    }
     // An error about the lowered view names a shared member as a statement
     // does (`o.region`), not by its internal name.
     check_lowered(&shared, declared_many_to_many).map_err(|mut e| {
-        if let Some(names) = crate::expand::SharedNames::of(def) {
+        if let Some(names) = &names {
             e.message = names.relabel(&e.message);
         }
         e

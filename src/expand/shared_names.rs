@@ -30,7 +30,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::expr_tokens::{scan_references, scan_references_outside_subqueries, IdentRef};
+use crate::expr_tokens::IdentRef;
 use crate::ident::normalize_ident_part;
 use crate::model::SemanticViewDefinition;
 
@@ -302,6 +302,38 @@ impl SharedNames {
             .map(|(_, name)| name.as_str())
     }
 
+    /// A message naming the first two members of one declared name that a
+    /// materialization of `lowered` (the view with its shared names lowered)
+    /// lists (`o.region`, `c.region`): its table holds one column per
+    /// declared name, so no table could serve both. `None` when there is none.
+    #[must_use]
+    pub fn materialization_column_clash(&self, lowered: &SemanticViewDefinition) -> Option<String> {
+        for mat in &lowered.materializations {
+            let mut seen: Vec<(String, &str)> = Vec::new();
+            for stored in mat.dimensions.iter().chain(&mat.metrics) {
+                let Some(declared) = self.declared(stored) else {
+                    continue;
+                };
+                let key = normalize_ident_part(declared);
+                let first = seen.iter().find(|(k, s)| {
+                    *k == key && normalize_ident_part(s) != normalize_ident_part(stored)
+                });
+                if let Some((_, first)) = first {
+                    let written = |s: &str| self.written(s).unwrap_or_else(|| s.to_string());
+                    return Some(format!(
+                        "materialization '{}' names {} and {}, which its table would hold in one \
+                         column '{declared}'; list them in separate materializations",
+                        mat.name,
+                        written(first),
+                        written(stored),
+                    ));
+                }
+                seen.push((key, stored));
+            }
+        }
+        None
+    }
+
     /// The stored name, in the lowered view, of the member `reference` (a
     /// name as a statement writes it, `o.region`) names: its internal name
     /// for a shared member named with its table, `reference` itself for any
@@ -434,7 +466,8 @@ impl SharedNames {
 
     /// `text` (a query item, a name or a `WHERE` predicate) with each
     /// reference to a shared member written as the lowered view names it.
-    /// Names inside a subquery are its own, and are left alone.
+    /// Names inside a subquery, and a lambda's parameters, are its own, and
+    /// are left alone, as in a member expression.
     ///
     /// # Errors
     ///
@@ -446,7 +479,7 @@ impl SharedNames {
         }
         // A comment holds no names; blanking keeps every offset.
         let blanked = crate::util::blank_sql_comments(text);
-        let refs = scan_references_outside_subqueries(&blanked);
+        let refs = crate::query::expr_items::member_expression_references(&blanked);
         self.lower_refs(text, &refs, None, None, Reader::Members)
             .map_err(|u| self.unplaced(u, None))
     }
@@ -693,17 +726,20 @@ fn with_bare_inner_metrics(
         {
             return None;
         }
-        let parts = crate::ident::parse_qualified_identifier(inner).ok()?;
-        let [table, name] = parts.as_slice() else {
+        // Lowered, a shared metric reads `o."o.total"`: its part keeps its
+        // quotes, so it is not the two-part name `o.total`.
+        let parts = crate::ident::parse_qualified_identifier_with_quoting(inner).ok()?;
+        let [(table, _), (name, quoted)] = parts.as_slice() else {
             return None;
         };
+        let key = part_key(name, *quoted);
         def.metrics
             .iter()
             .find(|m| {
                 m.source_table
                     .as_deref()
                     .is_some_and(|t| crate::ident::ident_matches(t, table))
-                    && crate::ident::ident_matches(&m.name, name)
+                    && normalize_ident_part(&m.name) == key
             })
             .map(|m| m.name.clone())
     };
@@ -744,8 +780,9 @@ fn lower_shared(
             reader
         };
         let blanked = crate::util::blank_sql_comments(e);
+        let refs = crate::query::expr_items::member_expression_references(&blanked);
         shared
-            .lower_refs(e, &scan_references(&blanked), table, this, reader)
+            .lower_refs(e, &refs, table, this, reader)
             .map_err(|u| shared.unplaced(u, Some(what())))
     };
     let internal_of = |name: &str, table: Option<&str>| -> Option<String> {

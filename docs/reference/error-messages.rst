@@ -1184,6 +1184,19 @@ Materialization metric not found
 **Fix:** Check the metric name against the declared metrics. The error suggests close matches.
 
 
+Two members of one name in a materialization
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: text
+
+   materialization '<name>' names o.region and c.region, which its table would
+   hold in one column 'region'; list them in separate materializations
+
+**Cause:** A materialization lists two members that two tables each declare under one name. Its table holds one column per member name, so it cannot hold both.
+
+**Fix:** List each of them in a materialization of its own, over a table of its own.
+
+
 Empty materialization coverage
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

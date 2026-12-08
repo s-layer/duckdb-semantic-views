@@ -94,6 +94,47 @@ SELECT region, order_count FROM SEMANTIC_VIEW(p53_from_file DIMENSIONS region ME
 East	1
 West	1
 
+# A view already there is not replaced, so its file is not read: a missing
+# file is no error for IF NOT EXISTS, and a plain CREATE says the view exists.
+statement ok
+CREATE SEMANTIC VIEW IF NOT EXISTS p53_from_file FROM YAML FILE '__TEST_DIR__/p53_no_such_file.yaml'
+
+statement error
+CREATE SEMANTIC VIEW p53_from_file FROM YAML FILE '__TEST_DIR__/p53_no_such_file.yaml'
+----
+already exists
+
+# Absent, the view is created from the file, which must then be read.
+statement error
+CREATE SEMANTIC VIEW IF NOT EXISTS p53_never FROM YAML FILE '__TEST_DIR__/p53_no_such_file.yaml'
+----
+FROM YAML FILE failed
+
+# A schema-qualified name is looked up in its own schema: p53_from_file in
+# main does not make p53_other.p53_from_file present, so its file is read...
+statement ok
+CREATE SCHEMA p53_other
+
+statement error
+CREATE SEMANTIC VIEW IF NOT EXISTS p53_other.p53_from_file FROM YAML FILE '__TEST_DIR__/p53_no_such_file.yaml'
+----
+FROM YAML FILE failed
+
+# ...and once it is there, it is left alone without reading the file.
+statement ok
+CREATE SEMANTIC VIEW p53_other.p53_from_file FROM YAML FILE '__TEST_DIR__/p53_test.yaml'
+
+statement ok
+CREATE SEMANTIC VIEW IF NOT EXISTS p53_other.p53_from_file FROM YAML FILE '__TEST_DIR__/p53_no_such_file.yaml'
+
+statement error
+CREATE SEMANTIC VIEW p53_other.p53_from_file FROM YAML FILE '__TEST_DIR__/p53_no_such_file.yaml'
+----
+already exists
+
+statement ok
+DROP SEMANTIC VIEW p53_other.p53_from_file
+
 # ---------------------------------------------------------------
 # YAML-02: COMMENT = '...' with FROM YAML FILE
 # ---------------------------------------------------------------

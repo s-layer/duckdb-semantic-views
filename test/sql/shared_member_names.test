@@ -150,6 +150,20 @@ SELECT region, AGG(o.cnt) FROM sm GROUP BY region;
 ----
 ambiguous name 'region'
 
+# A lambda's parameter named like a shared member is the lambda's own, in a
+# query's WHERE and expression items as in a member expression.
+query TI rowsort
+SELECT region, cnt FROM semantic_view('sm', dimensions := ['o.region'], metrics := ['o.cnt'],
+    where_clause := 'list_transform([o.region], lambda region: region || ''!'')[1] = ''US!''');
+----
+US	2
+
+query TI rowsort
+SELECT bang, cnt FROM semantic_view('sm', dimensions := ['list_transform([o.region], lambda region: lower(region))[1] AS bang'], metrics := ['o.cnt']);
+----
+eu	1
+us	2
+
 # ========================================
 # Each table's expressions read their own member (fixture M1, R4).
 # ========================================
@@ -292,6 +306,78 @@ US	1
 
 statement ok
 DROP SEMANTIC VIEW sm_mat;
+
+# A materialization's table has one column per name, so it cannot hold two
+# members of one name: CREATE refuses the entry (it read one column for both).
+statement error
+CREATE SEMANTIC VIEW sm_mat2 AS
+  TABLES (o AS sm_orders PRIMARY KEY (o_id), c AS sm_customers PRIMARY KEY (c_id))
+  RELATIONSHIPS (o_to_c AS o (c_id) REFERENCES c)
+  DIMENSIONS (o.region AS o.region, c.region AS c.region)
+  METRICS (o.cnt AS COUNT(*), c.cnt AS COUNT(*))
+  MATERIALIZATIONS (both AS (TABLE sm_agg, DIMENSIONS (o.region, c.region), METRICS (o.cnt)));
+----
+materialization 'both' names o.region and c.region, which its table would hold in one column 'region'
+
+# A window metric over a shared metric written with its table, as
+# Snowflake's GET_DDL writes it: o.total by ship region is US 170, EU 50;
+# excluding the region, 220 on each row.
+statement ok
+CREATE SEMANTIC VIEW sm_win AS
+  TABLES (o AS sm_orders PRIMARY KEY (o_id), c AS sm_customers PRIMARY KEY (c_id))
+  RELATIONSHIPS (o_to_c AS o (c_id) REFERENCES c)
+  DIMENSIONS (o.region AS region, c.region AS region)
+  METRICS (
+    o.total AS SUM(amount),
+    c.total AS SUM(credit),
+    o.run AS SUM(o.total) OVER (PARTITION BY EXCLUDING o.region),
+    o.by_cust AS SUM(o.total) OVER (PARTITION BY c.region)
+  );
+
+query TI rowsort
+SELECT region, run FROM semantic_view('sm_win', dimensions := ['o.region'], metrics := ['o.run']);
+----
+EU	220
+US	220
+
+# By customer region: orders (US, EU) 100 and (EU, EU) 50 sum to 150; (US, US) 70.
+query TTI rowsort
+SELECT region, region_2, by_cust FROM semantic_view('sm_win', dimensions := ['o.region', 'c.region'], metrics := ['o.by_cust']);
+----
+EU	EU	150
+US	EU	150
+US	US	70
+
+statement ok
+DROP SEMANTIC VIEW sm_win;
+
+# A name inside a subquery of a member's expression is the subquery's own
+# column: customers with credit 2000 live in US, where orders 10 and 12 ship.
+statement ok
+CREATE SEMANTIC VIEW sm_sub AS
+  TABLES (o AS sm_orders PRIMARY KEY (o_id), c AS sm_customers PRIMARY KEY (c_id))
+  RELATIONSHIPS (o_to_c AS o (c_id) REFERENCES c)
+  DIMENSIONS (
+    o.region AS region,
+    c.region AS region,
+    o.vip AS region IN (SELECT region FROM sm_customers WHERE credit = 2000),
+    o.top AS (SELECT max(region) FROM sm_customers)
+  )
+  METRICS (o.cnt AS COUNT(*), c.cnt AS COUNT(*));
+
+query TI rowsort
+SELECT vip, cnt FROM semantic_view('sm_sub', dimensions := ['o.vip'], metrics := ['o.cnt']);
+----
+false	1
+true	2
+
+query TI rowsort
+SELECT top, cnt FROM semantic_view('sm_sub', dimensions := ['o.top'], metrics := ['o.cnt']);
+----
+US	3
+
+statement ok
+DROP SEMANTIC VIEW sm_sub;
 
 # ========================================
 # CREATE refusals.

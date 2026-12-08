@@ -697,13 +697,30 @@ fn qualify_shared(text: &str, owners: &[(String, String)], own: Option<&str>) ->
 /// [`SHARED_DECOY`] (a metric counts `s`'s rows). Every name is then on two
 /// tables, so each member expression that names another table's member names
 /// it with its table ([`qualify_shared`]), as the query does. An expansion
-/// that reads a decoy for its namesake shows in the numbers.
+/// that reads a decoy for its namesake shows in the numbers. Each shared
+/// dimension also holds a subquery that names another shared member of its
+/// table, which is the subquery's own column and must be left alone.
 fn shared_twin(mut def: SemanticViewDefinition) -> SemanticViewDefinition {
     let owners = shared_owners();
     let first = def.tables[0].alias.clone();
     for d in &mut def.dimensions {
         let own = d.source_table.clone().unwrap_or_else(|| first.clone());
         d.expr = qualify_shared(&d.expr, &owners, Some(&own));
+        // A subquery's names are its own (release review F3): one naming a
+        // shared name of another member of the dimension's table (which a
+        // bare name in the table's own expressions would read; its own name
+        // is its column anyway) reads the subquery's column, so the value is
+        // unchanged. Read as the member, it names no column of `sub_names`.
+        let other = owners
+            .iter()
+            .find(|(name, table)| *table == own && *name != d.name)
+            .map(|(name, _)| name);
+        if let (true, Some(n)) = (owners.iter().any(|(name, _)| *name == d.name), other) {
+            d.expr = format!(
+                "CASE WHEN EXISTS (SELECT {n} FROM sub_names WHERE {n} = 1) THEN ({e}) END",
+                e = d.expr
+            );
+        }
     }
     for f in &mut def.facts {
         f.expr = qualify_shared(&f.expr, &owners, f.source_table.as_deref());
@@ -1334,6 +1351,17 @@ fn make_db(inst: &Instance, inline: &[bool]) -> duckdb::Connection {
             .expect("add a decoy column");
         }
     }
+    // What the subqueries of [`shared_twin`]'s dimensions read: a column of
+    // each shared name, holding 1.
+    let columns: Vec<String> = shared_owners()
+        .into_iter()
+        .map(|(name, _)| format!("1 AS {name}"))
+        .collect();
+    conn.execute_batch(&format!(
+        "CREATE TABLE sub_names AS SELECT {};",
+        columns.join(", ")
+    ))
+    .expect("create sub_names");
     // Phase 6.4: what an inline-query table reads, every row twice, the
     // second copy marked as noise for the query to drop. The table itself is
     // the oracle's alone.

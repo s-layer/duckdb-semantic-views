@@ -24,9 +24,9 @@
 //! the expression and guards the fan-out and role checks.
 
 use crate::errors::ParseError;
-use crate::expr_tokens::scan_references;
 use crate::ident::normalize_ident_part;
 use crate::model::SemanticViewDefinition;
+use crate::query::expr_items::member_expression_references;
 
 /// One member's references to dimensions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,16 +250,9 @@ pub(crate) fn dimension_spans(
     let dim_tables = dimension_tables(def, &base);
     let own = table.map_or_else(|| base.clone(), normalize_ident_part);
     let text = crate::util::blank_sql_comments(expr);
-    let lambdas = crate::query::expr_items::lambda_scopes(&text);
-    let spans = crate::expr_tokens::subquery_spans(&text);
     let mut out = Vec::new();
-    for chain in scan_references(&text) {
-        if spans
-            .iter()
-            .any(|&(s, e)| chain.start >= s && chain.end <= e)
-            || crate::query::expr_items::is_local_name(&text, &chain, &lambdas)
-            || text[..chain.start].trim_end().ends_with('.')
-        {
+    for chain in member_expression_references(&text) {
+        if text[..chain.start].trim_end().ends_with('.') {
             continue;
         }
         let ends = chain.part_ends();
@@ -531,14 +524,8 @@ pub(crate) fn refuse_bare_foreign_dimensions(
         let own_columns = columns(&own);
         let own_members = names_on(def, &own, &base);
         let text = crate::util::blank_sql_comments(expr);
-        let lambdas = crate::query::expr_items::lambda_scopes(&text);
-        let spans = crate::expr_tokens::subquery_spans(&text);
-        for chain in scan_references(&text) {
+        for chain in member_expression_references(&text) {
             if !chain.is_bare()
-                || spans
-                    .iter()
-                    .any(|&(s, e)| chain.start >= s && chain.end <= e)
-                || crate::query::expr_items::is_local_name(&text, &chain, &lambdas)
                 || text[..chain.start].trim_end().ends_with('.')
                 || text[chain.end..].trim_start().starts_with('.')
                 || crate::query::expr_items::is_not_a_column(&text, &chain)

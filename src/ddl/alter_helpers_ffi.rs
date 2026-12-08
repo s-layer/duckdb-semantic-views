@@ -366,6 +366,88 @@ pub unsafe extern "C" fn sv_check_create_members_rust(
     }
 }
 
+/// Whether the semantic view `name` is already in `target_schema` (the
+/// caller's current `schema` when empty), read in the caller's transaction. A
+/// `CREATE [IF NOT EXISTS] ... FROM [OSSIE] YAML FILE` asks before reading its
+/// file: a view already there is not replaced, so its file is not read (a
+/// missing one is no error for `IF NOT EXISTS`, and a plain `CREATE` says the
+/// view exists).
+///
+/// # Return codes
+///
+/// * `0` — absent.
+/// * `1` — present.
+/// * `2` — the catalog could not be read, or the caller was cancelled; the
+///   message is in `(out_ptr, out_len)`.
+/// * `3` — internal error (non-UTF-8 input, panic); `error_buf` populated.
+///
+/// # Safety
+///
+/// Each `(ptr, len)` input pair must point to `len` valid bytes; `out_ptr` /
+/// `out_len` must be writable slots; `error_buf` must point to
+/// `error_buf_len` writable bytes.
+#[cfg(feature = "extension")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn sv_view_present_rust(
+    name_ptr: *const u8,
+    name_len: usize,
+    schema_ptr: *const u8,
+    schema_len: usize,
+    target_schema_ptr: *const u8,
+    target_schema_len: usize,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+    error_buf: *mut u8,
+    error_buf_len: usize,
+) -> u8 {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let text = |ptr: *const u8, len: usize| -> Option<&str> {
+            if len == 0 {
+                return Some("");
+            }
+            if ptr.is_null() {
+                return None;
+            }
+            std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).ok()
+        };
+        let (Some(name), Some(schema), Some(target_schema)) = (
+            text(name_ptr, name_len),
+            text(schema_ptr, schema_len),
+            text(target_schema_ptr, target_schema_len),
+        ) else {
+            write_error_buf(
+                error_buf,
+                error_buf_len,
+                "internal error: input is not UTF-8",
+            );
+            return 3_u8;
+        };
+        let target = if target_schema.is_empty() {
+            schema
+        } else {
+            target_schema
+        };
+        match crate::ddl::read_ffi::view_present(name, target) {
+            Ok(present) => u8::from(present),
+            Err(message) => {
+                publish_owned_string(message, out_ptr, out_len);
+                2_u8
+            }
+        }
+    }));
+    if let Ok(rc) = result {
+        rc
+    } else {
+        write_error_buf(
+            error_buf,
+            error_buf_len,
+            "internal error: panic inside sv_view_present_rust",
+        );
+        3
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------

@@ -148,6 +148,15 @@ already exists
 statement ok
 CREATE SEMANTIC VIEW IF NOT EXISTS oi_from_011 COMMENT = 'Ignored' FROM OSSIE YAML FILE '__TEST_DIR__/oi_sales_030.yaml';
 
+# A view already there is not replaced, so its file is not read.
+statement ok
+CREATE SEMANTIC VIEW IF NOT EXISTS oi_from_011 FROM OSSIE YAML FILE '__TEST_DIR__/oi_no_such_file.yaml';
+
+statement error
+CREATE SEMANTIC VIEW oi_from_011 FROM OSSIE YAML FILE '__TEST_DIR__/oi_no_such_file.yaml';
+----
+already exists
+
 query I
 SELECT READ_OSSIE_YAML_FROM_SEMANTIC_VIEW('oi_from_011') LIKE '%description: Sales%';
 ----
