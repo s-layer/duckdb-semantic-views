@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+_No unreleased changes yet._
+
+## [0.22.0] - 2026-12-08
+
 ### Added
 
 - `READ_OSSIE_YAML_FROM_SEMANTIC_VIEW(name)` returns a semantic view as an [Apache Ossie](https://github.com/apache/ossie) (formerly Open Semantic Interchange) document, the vendor-neutral semantic model format Snowflake and dbt read and write; Snowflake's counterpart is `SYSTEM$READ_OSSIE_YAML_FROM_SEMANTIC_VIEW`. It writes Ossie 0.1.1, the released version, by default. A second argument, `'0.3.0'`, writes the unreleased 0.3.0 draft instead, as an experiment that will follow the draft until Apache releases it. Tables, dimensions, facts, metrics, relationships, keys, comments, synonyms and named filters are written as core Ossie. Everything else (tags, `PRIVATE`, `NON ADDITIVE BY`, windows, `USING`, ASOF and range relationships, many-to-many cardinality, LOD members, variables, materializations and the Cortex Analyst metadata) goes in an extension entry under the native YAML format's keys, so the document holds the whole view. A tool that ignores the extension reads an ASOF, range or many-to-many relationship and a semi-additive or window metric differently, so it can compute other numbers; see the new how-to guide.
@@ -1219,7 +1223,8 @@ Connection-lifecycle and ADBC fixes. Two downstream regressions reported against
 - `list_semantic_views()` and `describe_semantic_view()` introspection functions
 - Fuzz targets for FFI boundary testing
 
-[Unreleased]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.18.0...v0.19.0
