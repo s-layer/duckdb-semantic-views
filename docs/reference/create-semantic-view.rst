@@ -893,7 +893,7 @@ A member's own name in its own expression is the column, so ``o.region AS UPPER(
        per_customer  AS o.order_count / c.order_count
    )
 
-A table's own expressions read a bare name as that table's member, so ``SUM(amount)`` on ``o`` reads ``o``'s fact ``amount`` when another table also has one, a metric reads its table's metric, and a dimension name reads its table's dimension (see :ref:`own-table dimensions <ref-create-own-dimensions>`). Anywhere else, the name is written with its table, as two parts: ``o.region`` or ``"o"."region"``, never ``"o.region"``, which names no member. A derived metric or a materialization that names a shared name bare is refused (Snowflake's 000904), as is a query (see :ref:`ref-sv-name-resolution`). A derived metric's name may be no table member's name. ``SHOW``, ``DESCRIBE`` and ``GET_DDL`` list each member under its own table, as declared. A view where two tables share a name is stored in format 5: 0.18.0 to 0.21.0 refuse to read it, while 0.17.0 and older open it without checking, so don't open such a database with them.
+A table's own expressions read a bare name as that table's member, so ``SUM(amount)`` on ``o`` reads ``o``'s fact ``amount`` when another table also has one, a metric reads its table's metric, and a dimension name reads its table's dimension (see :ref:`own-table dimensions <ref-create-own-dimensions>`). Anywhere else, the name is written with its table, as two parts: ``o.region`` or ``"o"."region"``, never ``"o.region"``, which names no member. A derived metric or a materialization that names a shared name bare is refused (Snowflake's 000904), as is a query (see :ref:`ref-sv-name-resolution`). A materialization's table has one column per member name, so one materialization cannot list two members of one name (``o.region`` and ``c.region``); give each its own. A derived metric's name may be no table member's name. ``SHOW``, ``DESCRIBE`` and ``GET_DDL`` list each member under its own table, as declared. A view where two tables share a name is stored in format 5: 0.18.0 to 0.21.0 refuse to read it, while 0.17.0 and older open it without checking, so don't open such a database with them.
 
 .. versionchanged:: 0.22.0
 
@@ -1193,7 +1193,7 @@ Declares named materializations that map pre-aggregated tables to the dimensions
 - ``DIMENSIONS (<dim_name>, ...)``, optional. Dimension names from the view's ``DIMENSIONS`` clause that the materialization table covers.
 - ``METRICS (<metric_name>, ...)``, optional. Metric names from the view's ``METRICS`` clause that the materialization table covers.
 
-A name in either list may carry its table (``o.region``), as in a query, and a name two tables share must (see :ref:`member names <ref-create-member-names>`).
+A name in either list may carry its table (``o.region``), as in a query, and a name two tables share must (see :ref:`member names <ref-create-member-names>`). The table has one column per member, named as the member is declared, so one materialization cannot list two members of one name, such as ``o.region`` and ``c.region``.
 
 .. versionchanged:: 0.22.0
 

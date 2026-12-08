@@ -30,6 +30,12 @@
 //! the metric's own table only), and `s`'s own dimensions bare or qualified
 //! (`s.d0`), drawn per case.
 //!
+//! 0.22.0: in half the cases the parent `g` also holds a dimension `d0` and a
+//! metric `m` with other numbers (names two tables share), so the window's
+//! inner metric is written with its table (`SUM(s.m) OVER ...`, as
+//! Snowflake's `GET_DDL` writes it), a bare `d0` in the window clause is `s`'s
+//! own, and the query names every dimension with its table.
+//!
 //! Phase 7 PR 5: Snowflake computes a window over the rows the rest of the
 //! query gives, so with the tag queried or filtered each row of `s` counts
 //! once per group, however many tags it has (fixture 4, W4-W6), and the inner
@@ -110,13 +116,23 @@ fn filter_expr(i: usize) -> String {
 impl Pred {
     /// The `where_clause` text: member NAMES, composites parenthesized so the
     /// SQL parse matches this AST, filter members left BARE.
-    fn to_member_sql(&self) -> String {
+    /// The predicate as a query writes it: with `shared`, every dimension
+    /// named with its table, as a name two tables hold must be.
+    fn to_member_sql(&self, shared: bool) -> String {
         match self {
-            Pred::Cmp(i, op, k) => format!("{} {op} {k}", dim_name(*i)),
+            Pred::Cmp(i, op, k) => format!("{} {op} {k}", request_dim(*i, shared)),
             Pred::Filter(i) => format!("f{i}"),
-            Pred::And(a, b) => format!("({} AND {})", a.to_member_sql(), b.to_member_sql()),
-            Pred::Or(a, b) => format!("({} OR {})", a.to_member_sql(), b.to_member_sql()),
-            Pred::Not(a) => format!("(NOT {})", a.to_member_sql()),
+            Pred::And(a, b) => format!(
+                "({} AND {})",
+                a.to_member_sql(shared),
+                b.to_member_sql(shared)
+            ),
+            Pred::Or(a, b) => format!(
+                "({} OR {})",
+                a.to_member_sql(shared),
+                b.to_member_sql(shared)
+            ),
+            Pred::Not(a) => format!("(NOT {})", a.to_member_sql(shared)),
         }
     }
 
@@ -209,6 +225,17 @@ fn dim_table(i: usize) -> &'static str {
 /// metric's own table's bare or qualified as `qualify` says.
 fn window_ref(i: usize, qualify: bool) -> String {
     if i == GRP || qualify {
+        format!("{}.{}", dim_table(i), dim_name(i))
+    } else {
+        dim_name(i)
+    }
+}
+
+/// How a query names dimension `i`: with `shared` (the parent holds a
+/// dimension `d0` and a metric `m` too, [`build_def`]), with its table, as a
+/// name two tables hold must be (Snowflake 010242); bare otherwise.
+fn request_dim(i: usize, shared: bool) -> String {
+    if shared {
         format!("{}.{}", dim_table(i), dim_name(i))
     } else {
         dim_name(i)
@@ -310,6 +337,13 @@ struct Case {
     /// Whether the window clause names `s`'s own dimensions qualified
     /// (`s.d0`) rather than bare (Phase 7 PR 6b).
     qualify: bool,
+    /// Whether the parent `g` also holds a dimension `d0` and a metric `m`
+    /// (0.22.0, names shared by two tables): the window's inner metric is
+    /// then written with its table (`SUM(s.m)`, as Snowflake's `GET_DDL`
+    /// writes it), its bare `d0` is `s`'s own, and the query names both with
+    /// their tables. The decoys hold other numbers, so one read from the
+    /// wrong table shows.
+    shared: bool,
 }
 
 fn arb_instance() -> impl Strategy<Value = Instance> {
@@ -400,6 +434,7 @@ fn arb_case() -> impl Strategy<Value = Case> {
                     where_pred,
                     any::<bool>(),
                     any::<bool>(),
+                    any::<bool>(),
                 )
                     .prop_map(
                         |(
@@ -413,6 +448,7 @@ fn arb_case() -> impl Strategy<Value = Case> {
                             where_pred,
                             with_inner,
                             qualify,
+                            shared,
                         )| {
                             let mut sel_dims: Vec<usize> =
                                 required.into_iter().chain(extra).collect();
@@ -431,6 +467,7 @@ fn arb_case() -> impl Strategy<Value = Case> {
                                 where_pred,
                                 with_inner,
                                 qualify,
+                                shared,
                             }
                         },
                     )
@@ -476,6 +513,7 @@ fn build_def(
     mode: &PartMode,
     order: Option<Order>,
     qualify: bool,
+    shared: bool,
 ) -> SemanticViewDefinition {
     let tables = vec![
         table("s", &["id"]),
@@ -483,7 +521,7 @@ fn build_def(
         table("t", &["t_id"]),
         table("g", &["g_id"]),
     ];
-    let dimensions = (0..NALL)
+    let mut dimensions: Vec<Dimension> = (0..NALL)
         .map(|i| Dimension {
             cortex_search_service: None,
             is_enum: false,
@@ -539,14 +577,14 @@ fn build_def(
         .unwrap_or_default();
     let spec = WindowSpec {
         window_function: func.name().to_string(),
-        inner_metric: "m".to_string(),
+        inner_metric: if shared { "s.m" } else { "m" }.to_string(),
         extra_args: vec![],
         excluding_dims,
         partition_dims,
         order_by,
         frame_clause: None,
     };
-    let metrics = vec![
+    let mut metrics = vec![
         Metric {
             name: "m".to_string(),
             expr: "SUM(s.v)".to_string(),
@@ -562,7 +600,11 @@ fn build_def(
         },
         Metric {
             name: "w".to_string(),
-            expr: format!("{}(m) OVER (...)", func.name()),
+            expr: format!(
+                "{}({}) OVER (...)",
+                func.name(),
+                if shared { "s.m" } else { "m" }
+            ),
             source_table: Some("s".to_string()),
             output_type: None,
             using_relationships: vec![],
@@ -574,6 +616,20 @@ fn build_def(
             tags: Vec::new(),
         },
     ];
+    if shared {
+        dimensions.push(Dimension {
+            name: dim_name(0),
+            expr: "g.grp * 1000".to_string(),
+            source_table: Some("g".to_string()),
+            ..dimensions[0].clone()
+        });
+        metrics.push(Metric {
+            name: "m".to_string(),
+            expr: "SUM(g.g_id * 1000)".to_string(),
+            source_table: Some("g".to_string()),
+            ..metrics[0].clone()
+        });
+    }
     SemanticViewDefinition {
         variables: Vec::new(),
         max_staleness: None,
@@ -772,19 +828,24 @@ proptest! {
 
     #[test]
     fn window_metric_matches_independent_oracle(case in arb_case()) {
-        let def = build_def(case.func, &case.mode, case.order, case.qualify);
+        let def = build_def(case.func, &case.mode, case.order, case.qualify, case.shared);
         // Every generated window is one CREATE accepts (Phase 7 PR 6b), so the
         // oracle covers the shapes a user can declare.
         if let Err(e) = semantic_views::graph::validate_window_dimensions(&def) {
             prop_assert!(false, "CREATE would refuse the generated window: {e}\ncase: {case:?}");
         }
         let req = QueryRequest {
-            where_clause: case.where_pred.as_ref().map(Pred::to_member_sql),
-            dimensions: case.sel_dims.iter().map(|&i| DimensionName::new(dim_name(i))).collect(),
+            where_clause: case.where_pred.as_ref().map(|p| p.to_member_sql(case.shared)),
+            dimensions: case
+                .sel_dims
+                .iter()
+                .map(|&i| DimensionName::new(request_dim(i, case.shared)))
+                .collect(),
             // Always query the window metric so the window path fires, and its
             // inner metric beside it in half the cases.
             metrics: if case.with_inner {
-                vec![MetricName::new("m"), MetricName::new("w")]
+                let m = if case.shared { "s.m" } else { "m" };
+                vec![MetricName::new(m), MetricName::new("w")]
             } else {
                 vec![MetricName::new("w")]
             },
@@ -802,6 +863,32 @@ proptest! {
                 unreachable!()
             }
         };
+        // The expansion names a member two tables hold by its internal name
+        // (`s.m`); `semantic_view()` shows its declared name (`m`). Read each
+        // column under the name the oracle gives it, by position.
+        let cols = semantic_views::expand::output_column_names("win", &def, &req)
+            .unwrap_or_else(|e| panic!("output columns: {e}"));
+        let display: Vec<String> = case
+            .sel_dims
+            .iter()
+            .map(|&i| dim_name(i))
+            .chain(case.with_inner.then(|| "m".to_string()))
+            .chain(std::iter::once("w".to_string()))
+            .collect();
+        prop_assert_eq!(cols.len(), display.len());
+        for (c, d) in cols.iter().zip(&display) {
+            prop_assert!(
+                c == d || (case.shared && c.ends_with(&format!(".{d}"))),
+                "column {} read as {}", c, d
+            );
+        }
+        let renamed = cols
+            .iter()
+            .zip(&display)
+            .map(|(c, d)| format!("\"{}\" AS {d}", c.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let expanded = format!("SELECT {renamed} FROM ({expanded}) q0");
         let oracle = oracle_sql(&case);
 
         // Canonical projection (columns sorted by name) so a column-order
@@ -870,6 +957,9 @@ fn generator_varies_the_predicate_and_reaches_non_partition_dims() {
     // Phase 7 PR 6b: the parent's dimension named (qualified) in the window
     // clause, and the metric's own dimensions named qualified.
     let (mut grp_in_window, mut own_qualified) = (0usize, 0usize);
+    // 0.22.0: the parent holds a `d0` and an `m` too, and the window names
+    // `s`'s `d0` (bare: its own table's) or the query reads the inner metric.
+    let (mut shared, mut shared_d0_in_window, mut shared_inner) = (0usize, 0usize, 0usize);
 
     for _ in 0..400 {
         let case = arb_case()
@@ -894,6 +984,9 @@ fn generator_varies_the_predicate_and_reaches_non_partition_dims() {
         .collect();
         grp_in_window += usize::from(window_dims.contains(&GRP));
         own_qualified += usize::from(case.qualify && window_dims.iter().any(|&d| d != GRP));
+        shared += usize::from(case.shared);
+        shared_d0_in_window += usize::from(case.shared && window_dims.contains(&0));
+        shared_inner += usize::from(case.shared && case.with_inner);
         // A row of `s` with two tags, in a query that reads the tag: the
         // fan-out the once-per-group rule must undo.
         let rows_tags = |r: usize| {
@@ -974,7 +1067,7 @@ fn generator_varies_the_predicate_and_reaches_non_partition_dims() {
                 {
                     pred_off_partition += 1;
                 }
-                distinct.insert(p.to_member_sql());
+                distinct.insert(p.to_member_sql(case.shared));
             }
         }
     }
@@ -1017,6 +1110,11 @@ fn generator_varies_the_predicate_and_reaches_non_partition_dims() {
         grp_in_window >= 100 && own_qualified >= 50,
         "window clauses name the parent's dimension in {grp_in_window}/400 cases and the \
          metric's own dimensions qualified in {own_qualified}/400"
+    );
+    assert!(
+        (100..=300).contains(&shared) && shared_d0_in_window >= 30 && shared_inner >= 50,
+        "names shared with the parent in {shared}/400 cases, its `d0` in the window clause in \
+         {shared_d0_in_window}, the inner metric queried beside in {shared_inner}"
     );
     assert!(
         (100..=300).contains(&with_inner),

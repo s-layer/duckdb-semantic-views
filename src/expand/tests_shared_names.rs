@@ -878,3 +878,128 @@ fn an_error_names_shared_members_with_their_tables() {
         "reads o.region and c.cnt"
     );
 }
+
+// --- Release review of 0.22.0 (F1-F3). ------------------------------------
+
+/// A materialization's table holds one column per declared name, so an
+/// entry listing two members of one name (`o.region`, `c.region`) cannot be
+/// served: `CREATE` refuses it, naming both.
+#[test]
+fn a_materialization_naming_two_members_of_one_name_is_refused() {
+    let mut both =
+        def().with_materialization("both", "sn_agg", &["o.region", "c.region"], &["o.cnt"]);
+    let err = crate::graph::check_for_create(&mut both).unwrap_err();
+    assert_eq!(
+        err.message,
+        "materialization 'both' names o.region and c.region, which its table would hold \
+         in one column 'region'; list them in separate materializations"
+    );
+    // Metrics too.
+    let mut metrics = def().with_materialization("m", "sn_agg", &["o.region"], &["o.cnt", "c.cnt"]);
+    let err = crate::graph::check_for_create(&mut metrics).unwrap_err();
+    assert!(
+        err.message
+            .starts_with("materialization 'm' names o.cnt and c.cnt"),
+        "{}",
+        err.message
+    );
+    // One member of each name is served as before.
+    let mut one = def().with_materialization("m", "sn_agg", &["o.region"], &["c.cnt"]);
+    crate::graph::check_for_create(&mut one).unwrap();
+}
+
+/// A window metric whose inner metric is a shared metric written with its
+/// table (`SUM(o.total) OVER (...)`, as Snowflake's `GET_DDL` writes it).
+fn with_window(
+    def: SemanticViewDefinition,
+    inner: &str,
+    excluding: &[&str],
+    partition: &[&str],
+) -> SemanticViewDefinition {
+    let clause = if excluding.is_empty() {
+        format!("PARTITION BY {}", partition.join(", "))
+    } else {
+        format!("PARTITION BY EXCLUDING {}", excluding.join(", "))
+    };
+    let mut def = def.with_metric("run", &format!("SUM({inner}) OVER ({clause})"), Some("o"));
+    def.metrics.last_mut().unwrap().window_spec = Some(crate::model::WindowSpec {
+        window_function: "SUM".to_string(),
+        inner_metric: inner.to_string(),
+        extra_args: vec![],
+        excluding_dims: excluding.iter().map(ToString::to_string).collect(),
+        partition_dims: partition.iter().map(ToString::to_string).collect(),
+        order_by: vec![],
+        frame_clause: None,
+    });
+    def
+}
+
+#[test]
+fn a_window_over_a_shared_metric_named_with_its_table_excluding_a_dimension() {
+    // o.total by ship region: US 170, EU 50; excluding the region, 220.
+    let def = with_window(def(), "o.total", &["o.region"], &[]);
+    assert_eq!(
+        outcome_of(&def, &["o.region"], &["o.run"], None),
+        rows(&["EU|220", "US|220"])
+    );
+}
+
+#[test]
+fn a_window_over_a_shared_metric_named_with_its_table_by_another_tables_dimension() {
+    // Orders by (ship region, customer region): (US, EU) 100, (EU, EU) 50,
+    // (US, US) 70; summed by customer region: EU 150, US 70.
+    let def = with_window(def(), "o.total", &[], &["c.region"]);
+    assert_eq!(
+        outcome_of(&def, &["o.region", "c.region"], &["o.run"], None),
+        rows(&["EU|EU|150", "US|EU|150", "US|US|70"])
+    );
+}
+
+#[test]
+fn a_window_over_another_tables_shared_metric_named_with_its_table() {
+    // c.total is customers' credit: by customer region EU 5000, US 2000;
+    // partitioned by the customer region, each row keeps its own.
+    let def = with_window(def(), "c.total", &[], &["c.region"]);
+    assert_eq!(
+        outcome_of(&def, &["c.region"], &["o.run"], None),
+        rows(&["EU|5000", "US|2000"])
+    );
+}
+
+/// A name inside a subquery of a member's expression is the subquery's own
+/// column, not a member: the order's region is in the outer text only.
+#[test]
+fn a_shared_name_inside_an_in_subquery_is_the_subquerys_column() {
+    // Customers with credit 2000 live in US: orders 10 and 12 ship there.
+    let def = def().with_dimension(
+        "vip",
+        "region IN (SELECT region FROM sn_c WHERE credit = 2000)",
+        Some("o"),
+    );
+    assert_eq!(
+        outcome_of(&def, &["o.vip"], &["o.cnt"], None),
+        rows(&["false|1", "true|2"])
+    );
+}
+
+#[test]
+fn a_shared_name_inside_a_scalar_subquery_is_the_subquerys_column() {
+    let def = def().with_dimension("top", "(SELECT max(region) FROM sn_c)", Some("o"));
+    assert_eq!(
+        outcome_of(&def, &["o.top"], &["o.cnt"], None),
+        rows(&["US|3"])
+    );
+}
+
+#[test]
+fn a_lambda_parameter_of_a_shared_name_is_the_lambdas_own() {
+    let def = def().with_dimension(
+        "bang",
+        "list_transform(['a'], lambda region: region || '!')[1]",
+        Some("o"),
+    );
+    assert_eq!(
+        outcome_of(&def, &["o.bang"], &["o.cnt"], None),
+        rows(&["a!|3"])
+    );
+}
