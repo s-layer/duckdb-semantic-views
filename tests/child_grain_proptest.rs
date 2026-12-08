@@ -234,11 +234,6 @@ impl Grains {
         li: true,
         lid: false,
     };
-    const LID_ONLY: Grains = Grains {
-        o: false,
-        li: false,
-        lid: true,
-    };
 
     fn has(self, g: Grain) -> bool {
         match g {

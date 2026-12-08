@@ -519,7 +519,7 @@ fn build_def(case: &Case) -> SemanticViewDefinition {
         .expect("base");
     let base = tables.remove(at);
     tables.insert(0, base);
-    let mut joins = vec![
+    let joins = vec![
         rel("bt_h", "bt", "h", "hid"),
         rel("bt_x", "bt", "x", "xid"),
         rel("h_z", "h", "z", "fk_z"),
