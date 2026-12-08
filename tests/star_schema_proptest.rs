@@ -60,6 +60,14 @@
 //! role's scoped alias for `p` and at each grain; reading a decoy shows in
 //! the numbers, and before #83 the shared names were ambiguous.
 //!
+//! TECH-DEBT #116 (Snowflake fixture `refs`) has about half the cases read
+//! dimensions by name inside member expressions ([`dimref_twin`]): `t` gains a
+//! dimension `w` over `t.v` and `u` a dimension `v` over `u.w`, each named
+//! after a decoy column of its table, and every member reads them (and `td`)
+//! instead of the columns, bare or qualified; `svf` reads `u`'s dimension from
+//! `t`. Reading the decoy column a dimension shares its name with shows in the
+//! numbers.
+//!
 //! Phase 6.4 reads any of the five tables through an INLINE QUERY
 //! (`alias AS (<query>)`) instead of by name, chosen per case. The query reads
 //! `<x>_src`, which holds every row of `<x>` twice, once marked as noise, and
@@ -441,6 +449,9 @@ struct Case {
     /// on `s`, and the query names each member with its table
     /// ([`shared_twin`]).
     shared: bool,
+    /// TECH-DEBT #116: member expressions read their own table's dimensions
+    /// by name, and one reads another table's ([`dimref_twin`]).
+    dimref: bool,
 }
 
 /// The definition a case queries: [`build_def`], written bare when the case
@@ -448,6 +459,11 @@ struct Case {
 fn def_for(case: &Case) -> SemanticViewDefinition {
     let def = build_def();
     let def = if case.bare { bare_twin(def) } else { def };
+    let def = if case.dimref {
+        dimref_twin(def, case.bare)
+    } else {
+        def
+    };
     let def = if case.shared { shared_twin(def) } else { def };
     with_inline_tables(def, &case.inline)
 }
@@ -525,6 +541,93 @@ fn bare_twin(mut def: SemanticViewDefinition) -> SemanticViewDefinition {
             ((*t).to_string(), all.map(str::to_string).collect())
         })
         .collect();
+    def
+}
+
+/// `text` with each word `map` lists written as its replacement where it is
+/// bare or qualified with `table` (`v` and `t.v`, not `u.v`).
+fn rename_reads(text: &str, table: &str, map: &[(&str, &str)]) -> String {
+    let bytes = text.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if word(bytes[i]) && (i == 0 || !word(bytes[i - 1])) {
+            let end = (i..bytes.len())
+                .find(|&j| !word(bytes[j]))
+                .unwrap_or(bytes.len());
+            let w = &text[i..end];
+            let ours = if i > 0 && bytes[i - 1] == b'.' {
+                // Qualified: by `table` alone, itself not after a dot.
+                (i - 1).checked_sub(table.len()).is_some_and(|q| {
+                    text.get(q..i - 1) == Some(table)
+                        && (q == 0 || !(word(bytes[q - 1]) || bytes[q - 1] == b'.'))
+                })
+            } else {
+                bytes.get(end) != Some(&b'.')
+            };
+            match map.iter().find(|(from, _)| *from == w) {
+                Some((_, to)) if ours => out.push_str(to),
+                _ => out.push_str(w),
+            }
+            i = end;
+        } else {
+            out.push(char::from(bytes[i]));
+            i += 1;
+        }
+    }
+    out
+}
+
+/// TECH-DEBT #116 (Snowflake fixture `refs`): a name of a table's own
+/// dimension in any of its member expressions reads the dimension, not a
+/// column of that name. `def` gains a dimension on `t` named `w` reading
+/// `t.v`, and one on `u` named `v` reading `u.w`: each is named after a
+/// decoy column of its table ([`DECOY`]). Every member of `t` then reads
+/// `w` (and the dimension `td`) where it read the column `v` (and `d`), every
+/// member of `u` reads `v` where it read `w`, and `svf` reads `u`'s dimension
+/// `v` from `t` (fixture X1) where it read the fact `uw1`. The numbers are
+/// unchanged, so the oracles stand; reading the decoy column instead of the
+/// dimension shows in them. Written bare or qualified as `bare` says.
+fn dimref_twin(mut def: SemanticViewDefinition, bare: bool) -> SemanticViewDefinition {
+    let read = |table: &str, column: &str| {
+        if bare {
+            column.to_string()
+        } else {
+            format!("{table}.{column}")
+        }
+    };
+    let t_map: &[(&str, &str)] = &[("v", "w"), ("d", "td")];
+    let u_map: &[(&str, &str)] = &[("w", "v")];
+    let rename = |expr: &str, table: Option<&str>, name: &str| match table {
+        Some("t") if name != "td" => rename_reads(expr, "t", t_map),
+        Some("u") => rename_reads(expr, "u", u_map),
+        _ => expr.to_string(),
+    };
+    for d in &mut def.dimensions {
+        d.expr = rename(&d.expr, d.source_table.as_deref(), &d.name);
+    }
+    for f in &mut def.facts {
+        f.expr = rename(&f.expr, f.source_table.as_deref(), &f.name);
+    }
+    for m in &mut def.metrics {
+        m.expr = rename(&m.expr, m.source_table.as_deref(), &m.name);
+        if m.name == "svf" {
+            m.expr = m.expr.replace("u.uw1", "(u.v + 1)");
+        }
+    }
+    def.dimensions.push(Dimension {
+        name: "w".to_string(),
+        expr: read("t", "v"),
+        source_table: Some("t".to_string()),
+        ..Default::default()
+    });
+    def.dimensions.push(Dimension {
+        name: "v".to_string(),
+        expr: read("u", "w"),
+        source_table: Some("u".to_string()),
+        ..Default::default()
+    });
     def
 }
 
@@ -774,15 +877,16 @@ fn arb_case() -> impl Strategy<Value = Case> {
             inline,
             any::<bool>(),
             any::<bool>(),
+            any::<bool>(),
         )
             .prop_filter(
                 "at least one of dimensions/metrics must be selected",
-                |(_, sel_dims, sel_metrics, _, _, _, _)| {
+                |(_, sel_dims, sel_metrics, _, _, _, _, _)| {
                     !sel_dims.is_empty() || !sel_metrics.is_empty()
                 },
             )
             .prop_map(
-                |(inst, sel_dims, sel_metrics, where_pred, inline, bare, shared)| Case {
+                |(inst, sel_dims, sel_metrics, where_pred, inline, bare, shared, dimref)| Case {
                     inst,
                     sel_dims,
                     sel_metrics,
@@ -790,6 +894,7 @@ fn arb_case() -> impl Strategy<Value = Case> {
                     inline,
                     bare,
                     shared,
+                    dimref,
                 },
             )
     })
@@ -1651,9 +1756,10 @@ proptest! {
         sel_dims in prop::sample::subsequence(vec![7usize, 8, 9], 1..=3),
         inline in prop::collection::vec(prop::bool::weighted(0.35), TABLES.len()),
         bare in any::<bool>(),
+        dimref in any::<bool>(),
     ) {
         // PIN: shared names are varied by `star_join_fence_and_aggregation`, which names each member with its table.
-        let case = Case { inst, sel_dims, sel_metrics: vec![], where_pred: None, inline, bare, shared: false };
+        let case = Case { inst, sel_dims, sel_metrics: vec![], where_pred: None, inline, bare, shared: false, dimref };
         prop_assert!(is_role_only(&case));
         let def = def_for(&case);
         let req = QueryRequest {
@@ -1700,9 +1806,10 @@ proptest! {
         ],
         inline in prop::collection::vec(prop::bool::weighted(0.35), TABLES.len()),
         bare in any::<bool>(),
+        dimref in any::<bool>(),
     ) {
         // PIN: shared names are varied by `star_join_fence_and_aggregation`, which names each member with its table.
-        let case = Case { inst, sel_dims, sel_metrics: vec![], where_pred, inline, bare, shared: false };
+        let case = Case { inst, sel_dims, sel_metrics: vec![], where_pred, inline, bare, shared: false, dimref };
         let items = RequestItems::parse(
             &case.sel_dims.iter().map(|&i| item_text(DIMS[i])).collect::<Vec<_>>(),
             &[],
@@ -2005,6 +2112,9 @@ fn generator_reaches_both_where_clause_branches() {
     // item, and together with bare member expressions.
     let (mut shared_oracled, mut shared_pred_oracled, mut shared_expr_oracled) = (0usize, 0, 0);
     let mut shared_bare_oracled = 0usize;
+    // TECH-DEBT #116: own-table dimension reads, qualified and bare.
+    let mut dimref_oracled = [0usize; 2];
+    let mut dimref_svf_oracled = 0usize;
     let mut pcat_sv_p2_oracled = 0usize;
     let mut using_without_pcat_oracled = 0usize;
     // Phase 6.3b: `qcat`, past the role-played table, refused and oracled, the
@@ -2066,6 +2176,12 @@ fn generator_reaches_both_where_clause_branches() {
                     .any(|n| EXPRESSION_ITEMS.contains(&n)),
             );
             shared_bare_oracled += usize::from(case.bare);
+        }
+        if case.dimref && oracled {
+            // `svf` reads another table's dimension; any other selection
+            // reads its own table's (`dimref_twin`).
+            dimref_oracled[usize::from(case.bare)] += 1;
+            dimref_svf_oracled += usize::from(has("svf"));
         }
         if case.bare && oracled {
             bare_oracled += 1;
@@ -2273,6 +2389,11 @@ fn generator_reaches_both_where_clause_branches() {
         "shared-name cases oracled {shared_oracled}, with a predicate \
          {shared_pred_oracled}, with an expression item {shared_expr_oracled}, with \
          bare member expressions {shared_bare_oracled}"
+    );
+    assert!(
+        dimref_oracled.iter().all(|&n| n >= 50) && dimref_svf_oracled >= 20,
+        "dimension-reference cases oracled {dimref_oracled:?} (qualified, bare), \
+         with `svf` reading another table's dimension {dimref_svf_oracled}"
     );
     assert!(
         pcat_refused > 0 && pcat_oracled > 0,
