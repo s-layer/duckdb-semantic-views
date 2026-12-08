@@ -9,6 +9,8 @@ YAML Definition Format
 
 Specification of the YAML schema accepted by ``CREATE SEMANTIC VIEW ... FROM YAML``. Every semantic view definition -- whether created from inline YAML, a YAML file, or exported via :ref:`READ_YAML_FROM_SEMANTIC_VIEW() <ref-read-yaml>` -- follows this format.
 
+The format is this extension's own, not Snowflake's semantic-view YAML spec: the keys are the model's field names (``source_table``, ``joins``, ``fk_columns``), and only the Cortex Analyst metadata uses Snowflake's names for its fields. For a format other tools read, see :ref:`ref-read-ossie-yaml`.
+
 .. versionadded:: 0.7.0
 
 YAML keys differ from the SQL clause names in some cases:

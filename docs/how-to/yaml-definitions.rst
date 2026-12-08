@@ -11,6 +11,10 @@ How to Import and Export YAML Definitions
 
 This guide shows how to create a semantic view from a YAML definition (inline or file), export an existing view to YAML, and round-trip definitions between environments. These features enable version-controlled definitions, cross-environment migration, and sharing semantic view configurations outside of SQL.
 
+.. note::
+
+   The YAML here is this extension's own format, a serialization of the same model the SQL DDL builds. It is not Snowflake's semantic-view YAML (read by ``SYSTEM$CREATE_SEMANTIC_VIEW_FROM_YAML``), and a Snowflake YAML document does not load as is. To move a model between DuckDB, Snowflake and other tools, use an :ref:`Apache Ossie document <howto-ossie-export>`, which both read and write.
+
 **Prerequisites:**
 
 - A working DuckDB installation with the ``semantic_views`` extension loaded

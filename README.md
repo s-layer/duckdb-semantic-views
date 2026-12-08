@@ -279,6 +279,7 @@ CREATE OR ALTER SEMANTIC VIEW name ...;           -- alter in place, keeping tag
 CREATE SEMANTIC VIEW IF NOT EXISTS name ...;
 CREATE SEMANTIC VIEW name FROM YAML $$ ... $$;    -- define from YAML instead
 CREATE SEMANTIC VIEW name FROM YAML FILE 'path.yaml';
+CREATE SEMANTIC VIEW name FROM OSSIE YAML FILE 'model.yaml';  -- from Apache Ossie
 SELECT * FROM verify_semantic_view_yaml('name', $$ ... $$);  -- check YAML only
 DROP SEMANTIC VIEW [IF EXISTS] name;
 
@@ -301,6 +302,7 @@ SELECT name, data_type FROM (SHOW SEMANTIC METRICS IN name);
 
 SELECT get_ddl('SEMANTIC_VIEW', 'name');          -- round-trippable DDL
 SELECT read_yaml_from_semantic_view('name');      -- YAML export
+SELECT read_ossie_yaml_from_semantic_view('name'); -- Apache Ossie export
 ```
 
 `CREATE`, `DROP` and `ALTER` participate in the surrounding transaction, so `BEGIN ... ROLLBACK` undoes them.
@@ -322,7 +324,9 @@ Documented in full on the [docs site](https://s-layer.github.io/duckdb-semantic-
 - **[Window metrics](https://s-layer.github.io/duckdb-semantic-views/how-to/window-metrics.html)** -- `OVER (PARTITION BY ...)` for running totals and shares of parent, and window facts and dimensions (`ROW_NUMBER() OVER (ORDER BY units DESC)`) that rank or total each row over its whole table.
 - **[Level-of-detail expressions](https://s-layer.github.io/duckdb-semantic-views/how-to/lod-expressions.html)** -- `AVG(SUM(orders.order_amount) INCLUDE DIMENSIONS (customers.customer_id))` averages per-customer revenue in each group; `FIXED`, `INCLUDE` and `EXCLUDE DIMENSIONS`, as in Snowflake.
 - **[Materializations](https://s-layer.github.io/duckdb-semantic-views/how-to/materializations.html)** -- route matching queries to a pre-aggregated table.
-- **[YAML definitions](https://s-layer.github.io/duckdb-semantic-views/how-to/yaml-definitions.html)** -- define views from YAML, and export back.
+- **[YAML definitions](https://s-layer.github.io/duckdb-semantic-views/how-to/yaml-definitions.html)** -- define views from this extension's own YAML format, and export back.
+- **[Apache Ossie export](https://s-layer.github.io/duckdb-semantic-views/how-to/ossie-export.html) and [import](https://s-layer.github.io/duckdb-semantic-views/how-to/ossie-import.html)** -- hand a view to Snowflake, dbt and other tools as an [Ossie](https://github.com/apache/ossie) document (formerly Open Semantic Interchange), and create a view from theirs.
+- **[Member names shared by two tables](https://s-layer.github.io/duckdb-semantic-views/how-to/shared-member-names.html)** -- `o.region` and `c.region` in one view, named with their table in a query, as in Snowflake.
 - **[Metadata annotations](https://s-layer.github.io/duckdb-semantic-views/how-to/metadata-annotations.html)** -- `COMMENT`, `WITH SYNONYMS`, `PRIVATE`, `LABELS = (FILTER)`, and `WITH TAG`.
 - **[Expression items](https://s-layer.github.io/duckdb-semantic-views/reference/semantic-view-function.html#expression-items)** -- `DIMENSIONS date_part('year', ordered_at) AS yr METRICS revenue / order_count AS avg_order`, computed per query.
 - **[Wildcard selection](https://s-layer.github.io/duckdb-semantic-views/how-to/wildcard-selection.html)** -- `DIMENSIONS c.*`.
@@ -332,7 +336,7 @@ Documented in full on the [docs site](https://s-layer.github.io/duckdb-semantic-
 
 Full documentation: [s-layer.github.io/duckdb-semantic-views](https://s-layer.github.io/duckdb-semantic-views/)
 
-Includes getting-started and multi-table tutorials, full DDL and query reference, how-to guides for advanced features (FACTS, derived metrics, filtering, view variables, tables defined by a query, role-playing dimensions, fan traps, ASOF and range relationships, many-to-many relationships, semi-additive and window metrics, materializations, YAML, CREATE OR ALTER), and explanation pages covering metric grain, transactional DDL, and feature-by-feature comparisons with Snowflake and Databricks.
+Includes getting-started and multi-table tutorials, full DDL and query reference, how-to guides for advanced features (FACTS, derived metrics, filtering, view variables, tables defined by a query, role-playing dimensions, fan traps, ASOF and range relationships, many-to-many relationships, dimension references, shared member names, semi-additive and window metrics, materializations, YAML, Apache Ossie, CREATE OR ALTER), and explanation pages covering metric grain, transactional DDL, and feature-by-feature comparisons with Snowflake and Databricks.
 
 ## Building
 

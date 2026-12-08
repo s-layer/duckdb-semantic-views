@@ -1,40 +1,35 @@
 # Gap Report
 
-**Generated:** 2026-11-15, branch `claude/project-thread-xyewi7` (origin/main `bd5fa6e`, v0.20.0 release prep) against `v0.19.0`
+**Generated:** 2026-12-08, branch `claude/dsv-0.22.0-prep-*` (on the fix branch of #402, origin/main `a1934230`, v0.22.0 release prep) against `v0.21.0`
 **Source root:** src/ (plus cpp/src/shim.cpp)
 **Language:** rust
 **Total undocumented symbols:** 0 user-facing
-**Potentially stale pages:** 9 (scoped to this release's changes; see below)
+**Potentially stale pages:** 8 (scoped to this release's changes; see below)
 
-Previous run (v0.19.0): 0 undocumented symbols. Nothing persists from it.
+Previous run (v0.20.0): 0 undocumented symbols. Nothing persists from it.
 
 ## Undocumented Symbols
 
-None. The SQL functions registered by `LOAD`ing the build into the DuckDB 2.0.0 Python package
-are the v0.19.0 set; every name is in `docs/reference/functions.rst`, with the three `__sv_*`
-helpers listed as internal.
+None. The release adds one SQL function, `read_ossie_yaml_from_semantic_view` (#397), and the
+`FROM OSSIE YAML [FILE]` form of `CREATE` (#398); both have reference pages and how-to guides that
+landed with them, and the function is in `docs/reference/functions.rst`.
 
-The release changes syntax and query behaviour, not the function surface:
+What the release changes, and where it was documented before this pass:
 
-- #358: optional relationship names (`SYS_RELATIONSHIP_<id>`). In the CREATE reference; README unmentioned.
-- #362: cross-table dimension references. In the CREATE reference and error reference; no how-to.
-- #363: uncorrelated subqueries in DIMENSIONS items. In the SEMANTIC_VIEW reference.
-- #364: window functions in facts and dimensions. In the CREATE reference; no how-to.
-- #366: direct many-to-many relationships. In the CREATE reference; the many-to-many how-to covered bridges only.
-- #367: USING past a role-played table in any declaration order. Behaviour fix, in the CHANGELOG.
-- #368, #369, #371: LOD expressions (FIXED, INCLUDE, EXCLUDE). How-to page landed with #368/#369; navbar entry missing.
+- #395: registry watch and patch-release workflows. Maintainer-facing, in MAINTAINER.md.
+- #397, #398: Ossie export and import. Reference pages and how-tos landed with the PRs; navbar entries, the home page and README had none.
+- #400: one member name on two tables. In the CREATE and SEMANTIC_VIEW references and the error reference; no how-to.
+- #401: member expressions read dimensions by name; facts and metrics read other tables' dimensions. In the CREATE reference; the dimension-references how-to covered dimensions only.
+- #402 (release fixes): IF NOT EXISTS ... FROM YAML FILE; a materialization naming two members of one name. CHANGELOG, error reference and CREATE reference updated in #402.
 
 ## Potentially Stale Pages
 
-Narrowed by grepping docs/ for `format 4`, `0.19.0 and older`, `many-to-many`, `PRIMARY KEY`,
-`FIXED DIMENSIONS` and `window`, then checking each claim against the build:
+Narrowed by grepping docs/ for `ossie`, `YAML`, `ambiguous`, `dimension reference` and `SYSTEM$`, then checking each claim against the build:
 
-- `docs/reference/create-semantic-view.rst` (format-4 notes; ASOF key rule)
-- `docs/how-to/asof-and-range-relationships.rst` (ASOF key rule)
-- `docs/how-to/many-to-many-relationships.rst` (bridge only)
-- `docs/how-to/window-metrics.rst` (window members missing)
-- `docs/reference/error-messages.rst` (LOD INCLUDE text)
-- `docs/explanation/snowflake-comparison.rst` (LOD row)
-- `docs/how-to/index.rst`, `docs/index.rst`, `docs/conf.py` (no entries for the new topics)
+- `docs/explanation/snowflake-comparison.rst` (called Snowflake's YAML interface `CREATE SEMANTIC VIEW FROM YAML`; said `custom_instructions` and `sample_values` have no DDL form)
+- `docs/how-to/yaml-definitions.rst`, `docs/reference/yaml-format.rst` (didn't say the format is this extension's own, not Snowflake's)
+- `docs/how-to/ossie-export.rst`, `docs/reference/read-ossie-yaml-from-semantic-view.rst` (release review F4: two cases a reader ignoring the extension reads differently)
+- `docs/how-to/dimension-references.rst` (facts and metrics reading another table's dimension; own-table dimension names)
+- `docs/how-to/index.rst`, `docs/index.rst`, `docs/conf.py` (no entries for shared names; no navbar entries for Ossie)
 
-Outside docs/: README.md (no Phase 8 features), CHANGELOG.md `[Unreleased]` (format-4 sentence).
+Outside docs/: README.md (no Ossie, no shared names), examples/ (no 0.22.0 example).

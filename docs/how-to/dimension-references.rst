@@ -44,7 +44,7 @@ Reference Another Table's Dimension
 Write the other table's dimension, ``<alias>.<dimension name>``, where a column expression would go. ``customer.customer_region`` reads the region's ``region_name`` dimension, and ``orders.order_region`` reads ``customer.customer_region`` in turn. A reference can also sit inside an expression, as in ``region_label``:
 
 .. code-block:: sql
-   :emphasize-lines: 13-15
+   :emphasize-lines: 13-15,20
 
    CREATE SEMANTIC VIEW regional_orders
    TABLES (
@@ -64,7 +64,8 @@ Write the other table's dimension, ``<alias>.<dimension name>``, where a column 
        customer.customer_name   AS name
    )
    METRICS (
-       orders.revenue AS SUM(amount)
+       orders.revenue          AS SUM(amount),
+       orders.customer_regions AS COUNT(DISTINCT customer.customer_region)
    );
 
 Each customer reads the name of its own region. Cid, who has none, gets ``NULL``:
@@ -117,6 +118,36 @@ A filter works the same way: ``WHERE orders.order_region = 'Europe'`` keeps Ann'
    A reference is read along the referencing dimension's own path, whatever the query's metrics are. If orders also reached regions through a store, ``customer.customer_region`` would still be the customer's region, also for a metric whose ``USING`` names the store relationship.
 
 
+.. _howto-dimref-members:
+
+Read a Related Table's Dimension in a Fact or Metric
+====================================================
+
+.. versionadded:: 0.22.0
+
+A fact or a metric can read a dimension of a table its own table references, as in Snowflake. ``orders.customer_regions`` in the view above counts the distinct regions of the orders' customers. Cid has no region, so it is not counted:
+
+.. code-block:: sql
+
+   SELECT * FROM SEMANTIC_VIEW(regional_orders
+       METRICS orders.customer_regions, orders.revenue
+   );
+
+.. code-block:: text
+
+   ┌──────────────────┬───────────────┐
+   │ customer_regions │    revenue    │
+   ├──────────────────┼───────────────┤
+   │                2 │        115.00 │
+   └──────────────────┴───────────────┘
+
+The same rules as for a dimension apply: the dimension's table must be reached along the relationships, by one path, and the name is written with its table. A metric on ``customer`` can't read an order dimension, since a customer has several orders.
+
+.. versionchanged:: 0.22.0
+
+   Inside a table's own dimension, fact and metric expressions, the name of one of its dimensions reads the dimension, not the column of that name, as in Snowflake. With ``region.region_name AS UPPER(region_name)``, a dimension ``region.label AS region_name || '!'`` gives ``EUROPE!``. Before 0.22.0 it read the column and gave ``Europe!``. A member's own name in its own expression is still the column, as ``UPPER(region_name)`` shows.
+
+
 .. _howto-dimref-limits:
 
 What Is Refused
@@ -124,7 +155,7 @@ What Is Refused
 
 ``CREATE`` refuses, as Snowflake does:
 
-- **A reference to a table that references the dimension's table.** A customer has several orders, so an order dimension has no single value per customer:
+- **A reference to a table that references the dimension's table**, from a dimension, fact or metric. A customer has several orders, so an order dimension has no single value per customer:
 
   .. code-block:: text
 
