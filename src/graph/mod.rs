@@ -25,8 +25,10 @@ pub use dim_refs::validate_dimension_references;
 pub(crate) use dim_refs::{
     dimension_references, dimension_spans, fact_references, has_foreign_dimension_references,
     has_member_dimension_references, member_cycle, metric_references,
-    refuse_bare_foreign_dimensions,
 };
+// Read by `ddl::read_ffi` (extension builds) and the unit tests only.
+#[cfg(any(test, feature = "extension"))]
+pub(crate) use dim_refs::refuse_bare_foreign_dimensions;
 pub use facts::{find_fact_references, validate_facts};
 pub use lod::validate_lod;
 pub use member_exprs::validate_member_expressions;
