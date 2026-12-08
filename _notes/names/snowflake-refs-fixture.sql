@@ -214,8 +214,8 @@ CREATE OR REPLACE SEMANTIC VIEW rf_w1
 -- W1q
 SELECT * FROM SEMANTIC_VIEW(rf_w1 DIMENSIONS o.created_at METRICS running) ORDER BY 1;
 
--- W1x: the same with PARTITION BY EXCLUDING (a name list) for comparison.
-CREATE OR REPLACE SEMANTIC VIEW rf_w1x
+-- W3: the same with PARTITION BY EXCLUDING (a name list) for comparison.
+CREATE OR REPLACE SEMANTIC VIEW rf_w3
   TABLES (o AS rf_orders PRIMARY KEY (order_id))
   DIMENSIONS (o.region AS 'X', o.created_at AS created_at)
   METRICS (
@@ -223,8 +223,8 @@ CREATE OR REPLACE SEMANTIC VIEW rf_w1x
     o.running AS SUM(o.total) OVER (PARTITION BY EXCLUDING created_at ORDER BY created_at)
   );
 
--- W1xq
-SELECT * FROM SEMANTIC_VIEW(rf_w1x DIMENSIONS o.region, o.created_at METRICS running) ORDER BY 1, 2;
+-- W3q
+SELECT * FROM SEMANTIC_VIEW(rf_w3 DIMENSIONS o.region, o.created_at METRICS running) ORDER BY 1, 2;
 
 -- W2: a semi-additive metric non-additive by its own table's dimension, bare.
 -- day dimension is a constant date, so every row is "latest": SUM = 180.
