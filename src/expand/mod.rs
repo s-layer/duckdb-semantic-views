@@ -129,7 +129,9 @@ pub use resolution::{
     quote_stored_ident, quote_table_ref, table_source, temp_table_candidates, temp_table_name,
 };
 pub(crate) use shared_names::members as members_with_tables;
-pub use shared_names::{lower_request, lower_shared_names, AmbiguousName, SharedNames};
+pub use shared_names::{
+    lower_request, lower_shared_names, AmbiguousName, InternalName, NameError, SharedNames,
+};
 pub use sql_gen::{expand, output_column_names};
 pub use types::{
     DimensionName, ExpandError, FactName, FanTrapError, MetricFanTrapError, MetricName,

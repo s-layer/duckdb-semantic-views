@@ -148,7 +148,22 @@ pub fn check_for_create(
     let declared_many_to_many = crate::expand::has_many_to_many(def);
     let shared = crate::expand::lower_shared_names(def)
         .map_err(|e| crate::errors::ParseError::positionless(e.to_string()))?;
-    let def = &*shared;
+    // An error about the lowered view names a shared member as a statement
+    // does (`o.region`), not by its internal name.
+    check_lowered(&shared, declared_many_to_many).map_err(|mut e| {
+        if let Some(names) = crate::expand::SharedNames::of(def) {
+            e.message = names.relabel(&e.message);
+        }
+        e
+    })
+}
+
+/// The checks of [`check_for_create`] that see the view with its shared
+/// names lowered (`def`).
+fn check_lowered(
+    def: &crate::model::SemanticViewDefinition,
+    declared_many_to_many: bool,
+) -> Result<(), crate::errors::ParseError> {
     let bridged = crate::expand::lower_many_to_many(def);
     // Phase 8.5: an LOD expression is checked as written, then the checks
     // below see it as the query reads it, through a hidden table of its own

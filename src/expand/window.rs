@@ -702,8 +702,10 @@ mod tests {
         assert!(
             matches!(
                 &err,
-                ExpandError::AmbiguousName { detail, .. }
-                    if detail.name == "w" && detail.tables == ["sales", "t1"]
+                ExpandError::MemberName {
+                    detail: crate::expand::NameError::Ambiguous(detail),
+                    ..
+                } if detail.name == "w" && detail.tables == ["sales", "t1"]
             ),
             "got: {err}"
         );

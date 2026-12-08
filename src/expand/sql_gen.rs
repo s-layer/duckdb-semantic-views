@@ -1181,7 +1181,7 @@ fn lower_for_query<'d, 'r>(
     def: &'d SemanticViewDefinition,
     req: &'r QueryRequest,
 ) -> Result<LoweredQuery<'d, 'r>, ExpandError> {
-    let ambiguous = |detail| ExpandError::AmbiguousName {
+    let ambiguous = |detail| ExpandError::MemberName {
         view_name: view_name.to_string(),
         detail,
     };

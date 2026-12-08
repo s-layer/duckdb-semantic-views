@@ -99,8 +99,12 @@ unsafe fn show_dims_for_metric(
     // table-scoped internal names (`expand::shared_names`), and the metric is
     // named with its table; each row shows the declared name.
     let shared = crate::expand::SharedNames::of(&def);
-    let ambiguous = |e: crate::expand::AmbiguousName| {
-        format!("semantic view '{view_name}': ambiguous name {e}")
+    let ambiguous = |detail: crate::expand::NameError| {
+        crate::expand::ExpandError::MemberName {
+            view_name: view_name.clone(),
+            detail,
+        }
+        .to_string()
     };
     let (def, metric_name) = match &shared {
         Some(names) => (

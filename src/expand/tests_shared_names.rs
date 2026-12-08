@@ -162,6 +162,14 @@ fn run(sql: &str, cols: &[String]) -> Result<Vec<String>, String> {
     Ok(rows)
 }
 
+/// The ambiguity `result` fails with.
+fn ambiguous<T: std::fmt::Debug>(result: Result<T, NameError>) -> AmbiguousName {
+    match result {
+        Err(NameError::Ambiguous(a)) => a,
+        other => panic!("expected an ambiguous name, got {other:?}"),
+    }
+}
+
 fn rows(rows: &[&str]) -> Result<Vec<String>, String> {
     Ok(rows.iter().map(ToString::to_string).collect())
 }
@@ -479,7 +487,7 @@ fn shared_members_take_internal_names_and_references_follow() {
 #[test]
 fn a_derived_metric_naming_a_shared_name_bare_is_refused() {
     let def = def().with_metric("bad", "total / 2", None);
-    let err = lower_shared_names(&def).unwrap_err();
+    let err = ambiguous(lower_shared_names(&def));
     assert_eq!(err.context.as_deref(), Some("derived metric 'bad'"));
     assert_eq!(err.tables, vec!["c".to_string(), "o".to_string()]);
     assert_eq!(err.choices(), "c.total or o.total");
@@ -517,7 +525,7 @@ fn non_additive_by_a_shared_name_the_table_lacks_is_ambiguous() {
         dimension: "region".to_string(),
         ..Default::default()
     }];
-    let err = lower_shared_names(&def).unwrap_err();
+    let err = ambiguous(lower_shared_names(&def));
     assert_eq!(err.context.as_deref(), Some("metric 'bal'"));
     assert_eq!(err.choices(), "c.region or s.region");
 }
@@ -534,7 +542,7 @@ fn a_window_partition_by_a_shared_name_the_table_lacks_is_ambiguous() {
         order_by: vec![],
         frame_clause: None,
     });
-    let err = lower_shared_names(&def).unwrap_err();
+    let err = ambiguous(lower_shared_names(&def));
     assert_eq!(err.context.as_deref(), Some("metric 'run'"));
     assert_eq!(err.choices(), "c.region or s.region");
 }
@@ -542,7 +550,7 @@ fn a_window_partition_by_a_shared_name_the_table_lacks_is_ambiguous() {
 #[test]
 fn a_materialization_naming_a_shared_name_bare_is_refused() {
     let bare = def().with_materialization("m", "agg", &["region"], &["o.cnt"]);
-    let err = lower_shared_names(&bare).unwrap_err();
+    let err = ambiguous(lower_shared_names(&bare));
     assert_eq!(err.context.as_deref(), Some("materialization 'm'"));
     // Named with its table, an entry becomes the internal name, and the
     // table's column is the declared name.
@@ -728,9 +736,7 @@ fn query_text_lowering_skips_comments() {
 #[test]
 fn an_apostrophe_in_a_comment_hides_no_name() {
     let shared = SharedNames::of(&def()).unwrap();
-    let err = shared
-        .lower_query_text("o.region = 'x' -- customer's\nOR region = 'y'")
-        .unwrap_err();
+    let err = ambiguous(shared.lower_query_text("o.region = 'x' -- customer's\nOR region = 'y'"));
     assert_eq!(err.name, "region");
 }
 
@@ -778,4 +784,97 @@ fn shared_table_metrics_stay_on_their_datasets_in_the_ossie_export() {
         assert_eq!(names(&ds["metrics"]), ["cnt", "total"], "{yaml}");
     }
     assert_eq!(names(&doc["metrics"]), ["per_customer"], "{yaml}");
+}
+
+// --- An internal name is no name a statement can write (PR #400 review). ---
+
+fn assert_names_no_member(result: Result<Vec<String>, String>, written: &str, member: &str) {
+    match result {
+        Err(e) => assert!(
+            e.contains(&format!("'{written}', which names no member"))
+                && e.contains(&format!("name the member with its table: {member}")),
+            "expected '{written}' to name no member, got: {e}"
+        ),
+        Ok(rows) => panic!("expected '{written}' to name no member, got rows {rows:?}"),
+    }
+}
+
+#[test]
+fn an_internal_name_as_one_identifier_is_no_dimension() {
+    assert_names_no_member(
+        outcome(&["\"o.region\""], &["o.cnt"], None),
+        "\"o.region\"",
+        "o.region",
+    );
+}
+
+#[test]
+fn an_internal_name_as_one_identifier_is_no_metric() {
+    assert_names_no_member(
+        outcome(&["o.region"], &["\"O.CNT\""], None),
+        "\"O.CNT\"",
+        "o.cnt",
+    );
+}
+
+#[test]
+fn an_internal_name_as_one_identifier_is_no_member_in_the_predicate() {
+    assert_names_no_member(
+        outcome(&["o.region"], &["o.cnt"], Some("\"c.region\" = 'EU'")),
+        "\"c.region\"",
+        "c.region",
+    );
+}
+
+#[test]
+fn an_internal_name_as_one_identifier_is_no_expression_item() {
+    assert_names_no_member(
+        items_outcome(&def(), &["\"o.region\""], &["o.cnt"]),
+        "\"o.region\"",
+        "o.region",
+    );
+}
+
+#[test]
+fn a_member_expression_naming_an_internal_name_is_refused() {
+    let def = def().with_dimension("odd", "upper(\"o.region\")", Some("o"));
+    let err = lower_shared_names(&def).unwrap_err().to_string();
+    assert!(
+        err.contains("dimension 'odd' names '\"o.region\"', which names no member"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_internal_name_avoids_a_column_of_that_spelling() {
+    let mut def = def();
+    for (table, cols) in &mut def.table_columns {
+        if table == "c" {
+            cols.push("o.region".to_string());
+        }
+    }
+    let shared = SharedNames::of(&def).expect("the fixture shares names");
+    let internal: Vec<&str> = shared
+        .renames()
+        .filter(|((t, n), _)| t == "o" && n == "region")
+        .map(|(_, i)| i)
+        .collect();
+    assert_eq!(internal, ["\"o.region~2\""]);
+}
+
+#[test]
+fn an_error_names_shared_members_with_their_tables() {
+    let shared = SharedNames::of(&def()).expect("the fixture shares names");
+    let stored = lower_shared_names(&def()).unwrap().into_owned();
+    let err = expand("sn", &stored, &request(&["regoin"], &["o.cnt"], None)).unwrap_err();
+    assert_eq!(
+        shared.relabel(&err.to_string()),
+        "semantic view 'sn': unknown dimension 'regoin'. \
+         Available: [c.region, o.region, cust_region]"
+    );
+    // A lowered qualified reference (`o."o.region"`) reads as written too.
+    assert_eq!(
+        shared.relabel("reads o.\"o.region\" and \"c.cnt\""),
+        "reads o.region and c.cnt"
+    );
 }

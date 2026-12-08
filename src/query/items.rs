@@ -330,12 +330,13 @@ impl RequestItems {
 ///
 /// # Errors
 ///
-/// An item names a shared name bare (Snowflake's 010242).
+/// An item names a shared name bare (Snowflake's 010242), or a member's
+/// internal name as one identifier.
 pub fn lower_shared_items(
     shared: &crate::expand::SharedNames,
     def: &crate::model::SemanticViewDefinition,
     mut items: RequestItems,
-) -> Result<RequestItems, crate::expand::AmbiguousName> {
+) -> Result<RequestItems, crate::expand::NameError> {
     for (group, list) in [
         (Group::Dimensions, &mut items.dimensions),
         (Group::Metrics, &mut items.metrics),

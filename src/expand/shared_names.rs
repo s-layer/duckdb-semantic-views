@@ -136,6 +136,17 @@ enum Lowered {
     To { text: String, kind: &'static str },
     /// A bare shared name the reader cannot place (its name key).
     Ambiguous(String),
+    /// A member's internal name written as one identifier (as written),
+    /// which names no member.
+    Internal(String),
+}
+
+/// A reference [`SharedNames::lower_refs`] cannot place.
+enum Unplaced {
+    /// A bare shared name (its name key).
+    Ambiguous(String),
+    /// An internal name written as one identifier (as written).
+    Internal(String),
 }
 
 /// The members whose names are on more than one table.
@@ -169,10 +180,18 @@ impl SharedNames {
             return None;
         }
         // An internal name must be no member's name: a table may also hold a
-        // member declared `"o.region"` (quoted, one identifier).
+        // member declared `"o.region"` (quoted, one identifier). Nor any
+        // column's, so that the one-identifier spelling, which names no
+        // member, never names a column either (`Lowered::Internal`).
         let mut taken: HashSet<String> = members(def)
             .into_iter()
             .map(|(name, _, _)| normalize_ident_part(name))
+            .chain(
+                def.table_columns
+                    .values()
+                    .flatten()
+                    .map(|c| normalize_ident_part(&quote_ident(c))),
+            )
             .collect();
         let mut fresh = |table: &str, name: &str| -> String {
             let base = format!("{}.{}", logical(table), logical(name));
@@ -290,8 +309,9 @@ impl SharedNames {
     ///
     /// # Errors
     ///
-    /// `reference` is a shared name written bare.
-    pub fn stored_name(&self, reference: &str) -> Result<String, AmbiguousName> {
+    /// `reference` is a shared name written bare, or a member's internal
+    /// name as one identifier.
+    pub fn stored_name(&self, reference: &str) -> Result<String, NameError> {
         let lowered = self.lower_query_text(reference)?;
         if lowered == reference {
             return Ok(lowered);
@@ -327,6 +347,9 @@ impl SharedNames {
         match parts.as_slice() {
             [(name, quoted)] => {
                 let key = part_key(name, *quoted);
+                if self.display.contains_key(&key) {
+                    return Lowered::Internal(text.to_string());
+                }
                 if !self.by_name.contains_key(&key) {
                     return Lowered::Keep;
                 }
@@ -368,7 +391,8 @@ impl SharedNames {
     ///
     /// # Errors
     ///
-    /// The name key of a bare shared name that `table` (`None`) cannot place.
+    /// A bare shared name that `table` (`None`) cannot place, or an internal
+    /// name written as one identifier.
     fn lower_refs(
         &self,
         expr: &str,
@@ -376,7 +400,7 @@ impl SharedNames {
         table: Option<&str>,
         this: Option<&str>,
         reader: Reader,
-    ) -> Result<String, String> {
+    ) -> Result<String, Unplaced> {
         let mut out = String::with_capacity(expr.len());
         let mut copied = 0;
         for r in refs {
@@ -388,7 +412,8 @@ impl SharedNames {
             };
             let replacement = match self.lower_ref(&r.raw[..member_end], table) {
                 Lowered::Keep => continue,
-                Lowered::Ambiguous(key) => return Err(key),
+                Lowered::Ambiguous(key) => return Err(Unplaced::Ambiguous(key)),
+                Lowered::Internal(written) => return Err(Unplaced::Internal(written)),
                 Lowered::To { kind, .. } if !reader.reads(kind) => continue,
                 Lowered::To { text, .. } => text,
             };
@@ -413,8 +438,9 @@ impl SharedNames {
     ///
     /// # Errors
     ///
-    /// `text` names a shared name bare (Snowflake's 010242).
-    pub fn lower_query_text(&self, text: &str) -> Result<String, AmbiguousName> {
+    /// `text` names a shared name bare (Snowflake's 010242), or a member's
+    /// internal name as one identifier.
+    pub fn lower_query_text(&self, text: &str) -> Result<String, NameError> {
         if text.trim_end().ends_with('*') {
             return Ok(text.to_string());
         }
@@ -422,7 +448,53 @@ impl SharedNames {
         let blanked = crate::util::blank_sql_comments(text);
         let refs = scan_references_outside_subqueries(&blanked);
         self.lower_refs(text, &refs, None, None, Reader::Members)
-            .map_err(|key| self.ambiguous(&key, None))
+            .map_err(|u| self.unplaced(u, None))
+    }
+
+    /// The [`NameError`] for `u`, read in `context`.
+    fn unplaced(&self, u: Unplaced, context: Option<String>) -> NameError {
+        match u {
+            Unplaced::Ambiguous(key) => NameError::Ambiguous(self.ambiguous(&key, context)),
+            Unplaced::Internal(written) => NameError::Internal(InternalName {
+                member: self.written(&written).unwrap_or_else(|| written.clone()),
+                written,
+                context,
+            }),
+        }
+    }
+
+    /// `message` with each internal name in it (`"o.region"`, or lowered
+    /// with its table, `o."o.region"`) written as a statement names the
+    /// member (`o.region`): an error about the lowered view, about the view
+    /// as declared.
+    #[must_use]
+    pub fn relabel(&self, message: &str) -> String {
+        let mut internals: Vec<&str> = self
+            .by_name
+            .values()
+            .flat_map(BTreeMap::values)
+            .map(|h| h.internal.as_str())
+            .collect();
+        // `"o.region~2"` before `"o.region"`, which it does not contain, but
+        // longest first keeps any such overlap honest.
+        internals.sort_by_key(|i| std::cmp::Reverse(i.len()));
+        let mut out = message.to_string();
+        for internal in internals {
+            let Some(written) = self.written(internal) else {
+                continue;
+            };
+            let mut next = String::with_capacity(out.len());
+            let mut rest = out.as_str();
+            while let Some(at) = rest.find(internal) {
+                let (before, after) = rest.split_at(at);
+                next.push_str(strip_qualifier(before));
+                next.push_str(&written);
+                rest = &after[internal.len()..];
+            }
+            next.push_str(rest);
+            out = next;
+        }
+        out
     }
 
     /// An [`AmbiguousName`] for the name key `key`, read in `context`.
@@ -449,6 +521,93 @@ fn part_key(part: &str, quoted: bool) -> String {
         normalize_ident_part(&quote_ident(part))
     } else {
         normalize_ident_part(part)
+    }
+}
+
+/// `before` without the qualifier it ends with (`reads o.` -> `reads `),
+/// when it ends with one: the text in front of an internal name, which
+/// [`SharedNames::written`] writes with its table.
+fn strip_qualifier(before: &str) -> &str {
+    let Some(head) = before.strip_suffix('.') else {
+        return before;
+    };
+    let start = if let Some(quoted) = head.strip_suffix('"') {
+        // A quoted qualifier: back to its opening quote.
+        quoted.rfind('"').unwrap_or(0)
+    } else {
+        head.char_indices()
+            .rev()
+            .find(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+            .map_or(0, |(i, c)| i + c.len_utf8())
+    };
+    if start == head.len() {
+        before // A dot after no name (`... "o.region"` after a full stop).
+    } else {
+        &before[..start]
+    }
+}
+
+/// A name a statement writes that a reader cannot place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameError {
+    /// A bare name that more than one table holds.
+    Ambiguous(AmbiguousName),
+    /// A member's internal name written as one identifier.
+    Internal(InternalName),
+}
+
+impl NameError {
+    /// This error, about a name read in `context`
+    /// (`materialization 'm'`).
+    #[must_use]
+    pub fn in_context(mut self, context: String) -> Self {
+        match &mut self {
+            Self::Ambiguous(a) => a.context = Some(context),
+            Self::Internal(i) => i.context = Some(context),
+        }
+        self
+    }
+}
+
+impl std::fmt::Display for NameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ambiguous(a) => a.fmt(f),
+            Self::Internal(i) => i.fmt(f),
+        }
+    }
+}
+
+impl From<AmbiguousName> for NameError {
+    fn from(a: AmbiguousName) -> Self {
+        Self::Ambiguous(a)
+    }
+}
+
+/// A member's internal name (`"o.region"`, which the lowered view stores
+/// the member under) written as one identifier. It names no member: a
+/// statement names a table's member with its table, as two parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InternalName {
+    /// The name, as written.
+    pub written: String,
+    /// The member it is the internal name of, named with its table:
+    /// `o.region`.
+    pub member: String,
+    /// What names it, for a definition's member; `None` for a query.
+    pub context: Option<String>,
+}
+
+impl std::fmt::Display for InternalName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(context) = &self.context {
+            write!(f, "{context} names ")?;
+        }
+        write!(
+            f,
+            "'{}', which names no member; name the member with its table: {}",
+            self.written, self.member
+        )
     }
 }
 
@@ -514,7 +673,7 @@ impl std::fmt::Display for AmbiguousName {
 /// (Snowflake's 000904 for a derived metric).
 pub fn lower_shared_names(
     def: &SemanticViewDefinition,
-) -> Result<Cow<'_, SemanticViewDefinition>, AmbiguousName> {
+) -> Result<Cow<'_, SemanticViewDefinition>, NameError> {
     Ok(with_bare_inner_metrics(lower_shared(def)?))
 }
 
@@ -568,7 +727,7 @@ fn with_bare_inner_metrics(
 
 fn lower_shared(
     def: &SemanticViewDefinition,
-) -> Result<Cow<'_, SemanticViewDefinition>, AmbiguousName> {
+) -> Result<Cow<'_, SemanticViewDefinition>, NameError> {
     let Some(shared) = SharedNames::of(def) else {
         return Ok(Cow::Borrowed(def));
     };
@@ -587,7 +746,7 @@ fn lower_shared(
         let blanked = crate::util::blank_sql_comments(e);
         shared
             .lower_refs(e, &scan_references(&blanked), table, this, reader)
-            .map_err(|key| shared.ambiguous(&key, Some(what())))
+            .map_err(|u| shared.unplaced(u, Some(what())))
     };
     let internal_of = |name: &str, table: Option<&str>| -> Option<String> {
         table
@@ -635,7 +794,7 @@ fn lower_shared(
         // table's member, and one its table does not hold is ambiguous.
         let name = |n: &str| {
             if let Some(key) = shared.foreign_bare_name(n, t) {
-                return Err(shared.ambiguous(&key, Some(what())));
+                return Err(shared.ambiguous(&key, Some(what())).into());
             }
             expr(n, t, None, Reader::Members, &what)
         };
@@ -657,9 +816,7 @@ fn lower_shared(
         let what = || format!("materialization '{}'", mat.name);
         let mut columns = Vec::new();
         for n in mat.dimensions.iter_mut().chain(mat.metrics.iter_mut()) {
-            let stored = shared
-                .stored_name(n)
-                .map_err(|e| shared.ambiguous(&normalize_ident_part(&e.name), Some(what())))?;
+            let stored = shared.stored_name(n).map_err(|e| e.in_context(what()))?;
             if let Some(declared) = shared.declared(&stored) {
                 columns.push((normalize_ident_part(&stored), declared.to_string()));
             }
@@ -675,8 +832,8 @@ fn lower_shared(
 /// and further arguments, which name members too.
 fn lower_window_spec(
     ws: &mut crate::model::WindowSpec,
-    name: &dyn Fn(&str) -> Result<String, AmbiguousName>,
-) -> Result<(), AmbiguousName> {
+    name: &dyn Fn(&str) -> Result<String, NameError>,
+) -> Result<(), NameError> {
     ws.inner_metric = name(&ws.inner_metric)?;
     for d in ws
         .excluding_dims
@@ -704,7 +861,7 @@ fn lower_window_spec(
 pub fn lower_request<'a>(
     def: &SemanticViewDefinition,
     req: &'a QueryRequest,
-) -> Result<Cow<'a, QueryRequest>, AmbiguousName> {
+) -> Result<Cow<'a, QueryRequest>, NameError> {
     let Some(shared) = SharedNames::of(def) else {
         return Ok(Cow::Borrowed(req));
     };
