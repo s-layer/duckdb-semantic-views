@@ -176,6 +176,13 @@ extern "C" {
         char **out_ptr, size_t *out_len,
         char *error_buf, size_t error_buf_len);
 
+    uint8_t sv_view_present_rust(
+        const uint8_t *name_ptr, size_t name_len,
+        const uint8_t *schema_ptr, size_t schema_len,
+        const uint8_t *target_schema_ptr, size_t target_schema_len,
+        char **out_ptr, size_t *out_len,
+        char *error_buf, size_t error_buf_len);
+
     uint8_t sv_check_create_members_rust(
         const uint8_t *name_ptr, size_t name_len,
         const uint8_t *def_ptr, size_t def_len,
@@ -1103,6 +1110,12 @@ static void sv_check_create_members(ClientContext &context, const std::string &v
                                     std::string &definition, const std::string &schema,
                                     bool skip_if_present);
 
+// Whether the semantic view `view_name` is already in `target_schema` (the
+// caller's current schema when empty), read in the caller's transaction
+// (defined after SvCallerScope, below).
+static bool sv_view_already_present(ClientContext &context, const std::string &view_name,
+                                    const std::string &target_schema);
+
 struct CreateFromYamlBindData : public TableFunctionData {
     std::string file_path;
     std::string view_name;
@@ -1182,6 +1195,19 @@ static unique_ptr<FunctionData> sv_create_from_doc_bind(
     bd->comment   = input.inputs[2].GetValue<string>();
     bd->schema    = input.inputs[3].GetValue<string>();
     bd->skip_if_present = input.inputs[4].GetValue<bool>();
+
+    // A CREATE that leaves a view already there alone (IF NOT EXISTS, or a
+    // plain CREATE, which then says the view exists) does not read the file:
+    // a missing or unreadable file is no error when nothing would be created.
+    // The row is never stored: IF NOT EXISTS ignores it and a plain CREATE
+    // raises "already exists" first (native_sql::create_insert), in this same
+    // transaction.
+    if (bd->skip_if_present && sv_view_already_present(context, bd->view_name, bd->schema)) {
+        bd->new_def = "{}";
+        return_types.push_back(LogicalType::VARCHAR);
+        names.emplace_back("new_def");
+        return std::move(bd);
+    }
 
     // Phase 65.1 D-01..D-03 (CR-01): read the YAML file directly via the
     // `FileSystem` API rather than `Connection::Query("SELECT content FROM
@@ -1757,6 +1783,28 @@ static void sv_check_create_members(ClientContext &context, const std::string &v
     if (message.ptr) {
         definition = message.to_string();
     }
+}
+
+static bool sv_view_already_present(ClientContext &context, const std::string &view_name,
+                                    const std::string &target_schema) {
+    auto schema = ClientData::Get(context).catalog_search_path->GetDefault().GetSchema().GetIdentifierName();
+    SvCallerScope caller(context);
+    SvOwnedBuffer message;
+    char error_buf[1024];
+    std::memset(error_buf, 0, sizeof(error_buf));
+    uint8_t rc = sv_view_present_rust(
+        reinterpret_cast<const uint8_t *>(view_name.data()), view_name.size(),
+        reinterpret_cast<const uint8_t *>(schema.data()), schema.size(),
+        reinterpret_cast<const uint8_t *>(target_schema.data()), target_schema.size(),
+        &message.ptr, &message.len, error_buf, sizeof(error_buf));
+    caller.ThrowIfCancelled();
+    if (rc == 2) {
+        throw BinderException("%s", message.to_string());
+    }
+    if (rc > 2) {
+        throw InternalException("semantic_views: checking for an existing view failed: %s", string(error_buf));
+    }
+    return rc == 1;
 }
 
 // __sv_check_create(definition, view_name, schema, skip_if_present): the definition an AS-body or
