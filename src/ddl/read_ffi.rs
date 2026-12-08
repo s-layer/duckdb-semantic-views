@@ -517,6 +517,11 @@ pub fn check_create_members(
     }
     def.table_columns.clone_from(&table_columns);
     crate::expand::bare_columns::check_bare_columns(view_name, &def)?;
+    // TECH-DEBT #116 (Snowflake fixture `refs` X2): a bare name that is no
+    // column or member of the member's own table but another table's
+    // dimension, which needs the columns just recorded.
+    crate::graph::refuse_bare_foreign_dimensions(&def)
+        .map_err(|e| format!("semantic view '{view_name}': {}", e.message))?;
     // Each variable's default and type bind, as Snowflake checks them at
     // CREATE (Phase 6.5).
     for v in &def.variables {

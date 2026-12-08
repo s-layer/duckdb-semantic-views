@@ -14,14 +14,29 @@ use crate::model::SemanticViewDefinition;
 use crate::parse::{plan_create, RewriteAction};
 
 /// The definition `CREATE SEMANTIC VIEW rf <body>` stores, with the column
-/// lists CREATE records, after CREATE's checks; `Err` with CREATE's message.
+/// lists CREATE records, after CREATE's checks in CREATE's order: the
+/// definition's own checks, which see no columns, then those
+/// `ddl::read_ffi::check_create_members` runs once it has described the
+/// tables. `Err` with CREATE's message.
 fn view(body: &str) -> Result<SemanticViewDefinition, String> {
-    let mut def = match plan_create(&format!("CREATE SEMANTIC VIEW rf {body}"))
-        .map_err(|e| e.message.clone())?
-    {
-        Some(RewriteAction::Create { def, .. }) => *def,
+    let mut def = planned(body);
+    crate::graph::check_for_create(&mut def).map_err(|e| e.message)?;
+    with_columns(&mut def);
+    super::bare_columns::check_bare_columns("rf", &def)?;
+    crate::graph::refuse_bare_foreign_dimensions(&def).map_err(|e| e.message)?;
+    Ok(def)
+}
+
+/// The definition `CREATE SEMANTIC VIEW rf <body>` plans, unchecked.
+fn planned(body: &str) -> SemanticViewDefinition {
+    match plan_create(&format!("CREATE SEMANTIC VIEW rf {body}")) {
+        Ok(Some(RewriteAction::Create { def, .. })) => *def,
         other => panic!("not a CREATE: {other:?}"),
-    };
+    }
+}
+
+/// `def` with the fixture tables' columns, as CREATE records them.
+fn with_columns(def: &mut SemanticViewDefinition) {
     for (alias, cols) in [
         (
             "o",
@@ -43,8 +58,6 @@ fn view(body: &str) -> Result<SemanticViewDefinition, String> {
             );
         }
     }
-    crate::graph::check_for_create(&mut def).map_err(|e| e.message)?;
-    Ok(def)
 }
 
 fn view_ok(body: &str) -> SemanticViewDefinition {
@@ -277,8 +290,68 @@ fn a_bare_name_is_not_another_tables_dimension() {
         &format!(
             "{OC} DIMENSIONS (c.tier_label AS 'T') METRICS (o.tiers AS COUNT(DISTINCT tier_label))"
         ),
-        "tier_label",
+        "metric 'o.tiers' reads 'tier_label', which is no column or member of table 'o' but a \
+         dimension of table 'c'",
     );
+}
+
+/// A name two tables hold as a dimension is each table's own, whichever is
+/// declared last: `o.tier` here, though `orders` has no `tier` column and
+/// `customers` has.
+#[test]
+fn an_own_dimension_is_read_whichever_table_declares_the_name_last() {
+    for dims in [
+        "o.tier AS UPPER(status), c.tier AS tier",
+        "c.tier AS tier, o.tier AS UPPER(status)",
+    ] {
+        let def = view_ok(&format!(
+            "{OC} DIMENSIONS ({dims}) METRICS (o.tiers AS COUNT(DISTINCT tier))"
+        ));
+        assert_eq!(outcome(&def, &[], &["o.tiers"]), rows(&["2"]), "{dims}");
+    }
+}
+
+/// A view stored before 0.22.0 may hold dimensions that read each other's
+/// columns, which CREATE now refuses as a cycle: every query of it says so,
+/// naming the members.
+#[test]
+fn a_stored_view_whose_dimensions_read_each_other_is_refused_by_name() {
+    let mut def = planned(&format!(
+        "{O} DIMENSIONS (o.region AS COALESCE(region, status), \
+         o.status AS COALESCE(status, region)) METRICS (o.n AS COUNT(*))"
+    ));
+    with_columns(&mut def);
+    for dims in [&["o.region"][..], &[]] {
+        let err = outcome(&def, dims, &["o.n"]).unwrap_err();
+        assert!(
+            err.contains("members read each other in a cycle")
+                && err.contains("region")
+                && err.contains("re-create the view"),
+            "{err}"
+        );
+    }
+}
+
+/// Lowering the references twice is lowering them once: a twin reads its
+/// dimension's own name as the column, as the dimension does.
+#[test]
+fn lowering_dimension_references_twice_changes_nothing() {
+    let def = view_ok(&format!(
+        "{OC} DIMENSIONS (o.region AS UPPER(region), o.label AS region || '!', c.tier AS 'T') \
+         METRICS (o.tiers AS COUNT(DISTINCT c.tier))"
+    ));
+    let once = super::dim_refs::lower_dimension_references(&def).into_owned();
+    let twice = super::dim_refs::lower_dimension_references(&once).into_owned();
+    let exprs = |d: &SemanticViewDefinition| {
+        d.dimensions
+            .iter()
+            .map(|m| m.expr.clone())
+            .chain(d.facts.iter().map(|f| f.expr.clone()))
+            .chain(d.metrics.iter().map(|m| m.expr.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(exprs(&twice), exprs(&once));
+    assert_eq!(twice.facts.len(), once.facts.len());
 }
 
 #[test]

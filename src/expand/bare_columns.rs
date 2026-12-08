@@ -132,12 +132,13 @@ fn columns_of(def: &SemanticViewDefinition, alias: &str) -> Option<HashSet<Strin
 }
 
 /// The fact and variable names of a view, shared by every member: each
-/// fact's name with its table, and each variable's name.
+/// fact's name with its tables, and each variable's name. A name may be on
+/// more than one table (`expand::shared_names`), so each maps to all of them.
 struct Names {
-    facts: HashMap<String, Option<String>>,
-    /// Each dimension's name with its table (the base table for one
+    facts: HashMap<String, Vec<Option<String>>>,
+    /// Each dimension's name with its tables (the base table for one
     /// declared without a table).
-    dimensions: HashMap<String, String>,
+    dimensions: HashMap<String, Vec<String>>,
     variables: HashSet<String>,
     aliases: HashSet<String>,
 }
@@ -145,14 +146,14 @@ struct Names {
 impl Names {
     fn of(def: &SemanticViewDefinition) -> Self {
         Self {
-            facts: def
-                .facts
-                .iter()
-                .map(|f| {
-                    let table = f.source_table.as_deref().map(normalize_ident_part);
-                    (normalize_ident_part(&f.name), table)
-                })
-                .collect(),
+            facts: def.facts.iter().fold(HashMap::new(), |mut by_name, f| {
+                let table = f.source_table.as_deref().map(normalize_ident_part);
+                by_name
+                    .entry(normalize_ident_part(&f.name))
+                    .or_insert_with(Vec::new)
+                    .push(table);
+                by_name
+            }),
             dimensions: {
                 let base = def
                     .tables
@@ -160,14 +161,17 @@ impl Names {
                     .map_or_else(String::new, |t| normalize_ident_part(&t.alias));
                 def.dimensions
                     .iter()
-                    .map(|d| {
+                    .fold(HashMap::new(), |mut by_name, d| {
                         let table = d
                             .source_table
                             .as_deref()
                             .map_or_else(|| base.clone(), normalize_ident_part);
-                        (normalize_ident_part(&d.name), table)
+                        by_name
+                            .entry(normalize_ident_part(&d.name))
+                            .or_insert_with(Vec::new)
+                            .push(table);
+                        by_name
                     })
-                    .collect()
             },
             variables: def
                 .variables
@@ -233,7 +237,11 @@ impl<'n> Members<'n> {
         if self.names.variables.contains(&key) || self.metric_spans.contains(&(r.start, r.end)) {
             return true;
         }
-        if self.names.dimensions.get(&key) == Some(&self.table)
+        if self
+            .names
+            .dimensions
+            .get(&key)
+            .is_some_and(|tables| tables.contains(&self.table))
             && self.own_dimension.as_ref() != Some(&key)
         {
             return true;
@@ -241,7 +249,7 @@ impl<'n> Members<'n> {
         match self.names.facts.get(&key) {
             None => false,
             Some(_) if self.own.as_ref() == Some(&key) => false,
-            Some(table) if table.as_ref() == Some(&self.table) => true,
+            Some(tables) if tables.contains(&Some(self.table.clone())) => true,
             Some(_) => !self.own_columns.contains(&key),
         }
     }

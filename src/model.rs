@@ -1176,7 +1176,13 @@ impl SemanticViewDefinition {
     ///
     /// Format 5 (v0.22.0) is needed by members of two tables that share a
     /// name. An older reader keys members by name alone, so it would read
-    /// whichever member was declared first for either.
+    /// whichever member was declared first for either. It is needed too by a
+    /// member reading a dimension of its own table that is not just the
+    /// column of its name, and by a plain fact or a metric reading another
+    /// table's dimension (TECH-DEBT #116): an older reader reads the column,
+    /// or refuses the view. Opening a database restamps a stored view that
+    /// reads a dimension so (`catalog`), since an older reader would answer
+    /// it with other numbers.
     #[must_use]
     pub fn required_schema_version(&self) -> u32 {
         // A member reading a dimension of its own table, or a plain fact or a
@@ -1194,9 +1200,8 @@ impl SemanticViewDefinition {
         // reader would join as many-to-one and count each row once per match.
         // Phase 8.5: an LOD expression, which an older reader would splice
         // as written.
-        if !crate::graph::dimension_references(self).is_empty()
+        if crate::graph::has_foreign_dimension_references(self)
             || crate::graph::lod::has_lod(self)
-            || !crate::graph::fact_references(self).is_empty()
             || self
                 .joins
                 .iter()
@@ -3545,6 +3550,108 @@ metrics: []
         assert_eq!(def.required_schema_version(), 1);
         def.dimensions[1].name = "Region".to_string();
         assert_eq!(def.required_schema_version(), 5);
+    }
+
+    /// TECH-DEBT #116: a member reading a dimension of its own table that
+    /// differs from the column of its name needs format 5, since an older
+    /// reader reads the column. One that is just that column reads the same
+    /// in an older reader, so it needs none, and a database opened by this
+    /// release keeps such a view readable by older ones.
+    #[test]
+    fn required_schema_version_with_an_own_table_dimension_reference() {
+        let yaml = "
+tables:
+  - alias: o
+    table: orders
+    pk_columns: [id]
+dimensions:
+  - name: status
+    expr: status
+    source_table: o
+  - name: label
+    expr: o.status || '!'
+    source_table: o
+facts:
+  - name: is_open
+    expr: status = 'open'
+    source_table: o
+metrics:
+  - name: n_open
+    expr: COUNT_IF(status = 'open')
+    source_table: o
+";
+        let mut def = format_test_def(yaml);
+        assert_eq!(def.required_schema_version(), 1);
+        def.dimensions[0].expr = "o.status".into();
+        assert_eq!(def.required_schema_version(), 1);
+        def.dimensions[0].expr = "\"O\".\"Status\"".into();
+        assert_eq!(def.required_schema_version(), 1);
+        def.dimensions[0].expr = "UPPER(status)".into();
+        assert_eq!(def.required_schema_version(), 5);
+        // Each kind of reader on its own.
+        for keep in ["dimension", "fact", "metric"] {
+            let mut one = def.clone();
+            if keep != "dimension" {
+                one.dimensions.truncate(1);
+            }
+            if keep != "fact" {
+                one.facts.clear();
+            }
+            if keep != "metric" {
+                one.metrics.clear();
+            }
+            assert_eq!(one.required_schema_version(), 5, "{keep}");
+        }
+    }
+
+    /// TECH-DEBT #116: a plain fact or a metric reading another table's
+    /// dimension needs format 5 (an older release refused it at CREATE and
+    /// reads it as that table's column), even one that is just its column; a
+    /// dimension reading one stays Phase 8.2's format 4.
+    #[test]
+    fn required_schema_version_with_another_tables_dimension_reference() {
+        let yaml = "
+tables:
+  - alias: o
+    table: orders
+    pk_columns: [id]
+  - alias: c
+    table: customers
+    pk_columns: [id]
+joins:
+  - name: oc
+    from_alias: o
+    table: c
+    fk_columns: [cid]
+dimensions:
+  - name: tier
+    expr: tier
+    source_table: c
+metrics:
+  - name: tiers
+    expr: COUNT(DISTINCT c.tier)
+    source_table: o
+";
+        let def = format_test_def(yaml);
+        assert_eq!(def.required_schema_version(), 5);
+        let mut fact = def.clone();
+        fact.metrics[0].expr = "SUM(tier_len)".into();
+        fact.facts.push(Fact {
+            name: "tier_len".into(),
+            expr: "LENGTH(c.tier)".into(),
+            source_table: Some("o".into()),
+            ..Default::default()
+        });
+        assert_eq!(fact.required_schema_version(), 5);
+        let mut dimension = def;
+        dimension.metrics[0].expr = "COUNT(*)".into();
+        dimension.dimensions.push(Dimension {
+            name: "cust_tier".into(),
+            expr: "c.tier".into(),
+            source_table: Some("o".into()),
+            ..Default::default()
+        });
+        assert_eq!(dimension.required_schema_version(), 4);
     }
 
     /// A dimension written as another table's dimension needs format 4: a

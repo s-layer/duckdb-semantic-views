@@ -1271,7 +1271,19 @@ pub fn expand(
     let qualified = super::bare_columns::qualify_bare_columns(def);
     let def = &*qualified;
     // Phase 8.2: a dimension written as another table's dimension reads it
-    // through a private fact twin on that table (`dim_refs`).
+    // through a private fact twin on that table (`dim_refs`). TECH-DEBT #116:
+    // members that read each other, which CREATE refuses since 0.22.0, are
+    // refused by name here for a view stored before.
+    if let Some(cycle) = crate::graph::member_cycle(def) {
+        return Err(ExpandError::CycleDetected {
+            view_name: view_name.to_string(),
+            cycle_description: format!(
+                "{cycle} Since 0.22.0 a name of a table's own dimension in its members' \
+                 expressions reads the dimension; re-create the view with one of them \
+                 reading a fact over the column instead."
+            ),
+        });
+    }
     let lowered = super::dim_refs::lower_dimension_references(def);
     let def = &*lowered;
     // Phase 8.3: a window fact or dimension is read as a column its table's

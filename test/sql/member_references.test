@@ -178,15 +178,30 @@ SELECT * FROM semantic_view('rf_x1', dimensions := ['c.tier'], metrics := ['tier
 ----
 T	1	T
 
-# Another table's member is never read bare (Snowflake's 000904).
+# Another table's member is never read bare (Snowflake's 000904), also when
+# it is no column of any table.
 statement error
 CREATE SEMANTIC VIEW rf_x2 AS
   TABLES (o AS rf_orders PRIMARY KEY (order_id), c AS rf_customers PRIMARY KEY (id))
   RELATIONSHIPS (orders_to_customers AS o (customer_id) REFERENCES c)
-  DIMENSIONS (c.tier AS 'T')
-  METRICS (o.tiers AS COUNT(DISTINCT tier));
+  DIMENSIONS (c.tier_label AS 'T')
+  METRICS (o.tiers AS COUNT(DISTINCT tier_label));
 ----
-tier
+metric 'o.tiers' reads 'tier_label', which is no column or member of table 'o' but a dimension of table 'c'
+
+# A name two tables hold as a dimension is each table's own, whichever
+# declares it last: rf_orders has no `tier` column, rf_customers has.
+statement ok
+CREATE SEMANTIC VIEW rf_order AS
+  TABLES (o AS rf_orders PRIMARY KEY (order_id), c AS rf_customers PRIMARY KEY (id))
+  RELATIONSHIPS (orders_to_customers AS o (customer_id) REFERENCES c)
+  DIMENSIONS (o.tier AS UPPER(status), c.tier AS tier)
+  METRICS (o.tiers AS COUNT(DISTINCT tier));
+
+query I
+SELECT * FROM semantic_view('rf_order', metrics := ['o.tiers']);
+----
+2
 
 # A metric on the one side reading a many-side dimension (Snowflake's 010219).
 statement error

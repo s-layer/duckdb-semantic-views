@@ -23,8 +23,9 @@ pub(crate) use derived_metrics::aggregate_name;
 pub use derived_metrics::{contains_aggregate_function, validate_derived_metrics};
 pub use dim_refs::validate_dimension_references;
 pub(crate) use dim_refs::{
-    dimension_references, dimension_spans, fact_references, has_member_dimension_references,
-    metric_references,
+    dimension_references, dimension_spans, fact_references, has_foreign_dimension_references,
+    has_member_dimension_references, member_cycle, metric_references,
+    refuse_bare_foreign_dimensions,
 };
 pub use facts::{find_fact_references, validate_facts};
 pub use lod::validate_lod;

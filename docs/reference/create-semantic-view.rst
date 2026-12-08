@@ -871,11 +871,11 @@ Declares named grouping expressions available for queries.
        o.regions AS COUNT(DISTINCT region) -- the dimension
    )
 
-A member's own name in its own expression is the column, so ``o.region AS UPPER(region)`` reads the column ``region``. Members that read each other in a circle are refused (Snowflake's 010224): ``o.region AS status, o.status AS region`` is a cycle, since each reads the other dimension. A window metric's ``PARTITION BY``, ``PARTITION BY EXCLUDING`` and ``ORDER BY`` names and a ``NON ADDITIVE BY`` name are dimensions too. ``SHOW SEMANTIC METRICS`` types a metric from the dimension it reads. A view where a fact or metric reads a dimension, or a dimension reads another dimension of its table, is stored in format 5 (see above).
+A member's own name in its own expression is the column, so ``o.region AS UPPER(region)`` reads the column ``region``. Members that read each other in a circle are refused (Snowflake's 010224): ``o.region AS status, o.status AS region`` is a cycle, since each reads the other dimension. A window metric's ``PARTITION BY``, ``PARTITION BY EXCLUDING`` and ``ORDER BY`` names and a ``NON ADDITIVE BY`` name are dimensions too. ``SHOW SEMANTIC METRICS`` types a metric from the dimension it reads. A view where a member reads a dimension of its table that is not just the column of its name, or a fact or metric reads another table's dimension, is stored in format 5 (see above); opening a database restamps such a view stored by an earlier release. A dimension that is just its column (``o.status AS status``) reads the same either way.
 
 .. versionchanged:: 0.22.0
 
-   Before, a dimension's name in its own table's expressions read the column of that name, and a fact or metric could not read another table's dimension. A view whose dimension differs from the column it is named after returns different numbers where its other members read that name: re-check such views after upgrading.
+   Before, a dimension's name in its own table's expressions read the column of that name, and a fact or metric could not read another table's dimension. A view whose dimension differs from the column it is named after returns different numbers where its other members read that name: re-check such views after upgrading. A stored view whose dimensions read each other's columns is now a cycle, and its queries are refused until it is re-created.
 
 .. _ref-create-member-names:
 
