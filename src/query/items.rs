@@ -20,6 +20,11 @@ pub struct Item {
     /// The output column's name, unquoted (`r` for `AS r`, `My R` for
     /// `AS "My R"`), or `None` to keep the member's own name.
     pub alias: Option<String>,
+    /// `alias` is the member's own name, which the request did not give: a
+    /// shared fact read in DIMENSIONS, named as declared
+    /// ([`lower_shared_items`]). A repeat of it takes a suffix (`amount_2`),
+    /// as a repeated member name does, where a repeated alias is refused.
+    pub default_alias: bool,
 }
 
 /// Parse one item: `<member> [AS <alias>]`.
@@ -61,11 +66,13 @@ pub fn parse_item(raw: &str) -> Result<Item, String> {
         return Ok(Item {
             member: member.to_string(),
             alias,
+            default_alias: false,
         });
     }
     Ok(Item {
         member: member.to_string(),
         alias,
+        default_alias: false,
     })
 }
 
@@ -249,9 +256,28 @@ pub fn aliases_for(items: &[Item], expanded: &[String]) -> Result<Vec<Option<Str
                 .iter()
                 .zip(&keys)
                 .find(|(_, k)| **k == m)
-                .and_then(|(item, _)| item.alias.clone())
+                .and_then(|(item, _)| item.alias.clone().filter(|_| !item.default_alias))
         })
         .collect())
+}
+
+/// The default name ([`Item::default_alias`]) of each expanded member of
+/// `items`, matched as [`aliases_for`] matches aliases; `None` for the rest.
+/// It is the column's name unless another column takes it first.
+#[must_use]
+pub fn default_names_for(items: &[Item], expanded: &[String]) -> Vec<Option<String>> {
+    let key = |member: &str| crate::ident::normalize_ident_part(member);
+    expanded
+        .iter()
+        .map(|m| {
+            let m = key(m);
+            items
+                .iter()
+                .find(|item| key(&item.member) == m)
+                .filter(|item| item.default_alias)
+                .and_then(|item| item.alias.clone())
+        })
+        .collect()
 }
 
 /// A request's three item lists and its column order, parsed.
@@ -295,6 +321,63 @@ impl RequestItems {
     }
 }
 
+/// `items` with each member reference written as the view lowered by
+/// [`crate::expand::lower_shared_names`] (`def`) names it: `o.region` as
+/// `o."o.region"` when tables `o` and `c` both hold a `region`. An item that
+/// changes keeps the column name it had: an expression item its text as
+/// written, a fact read in `DIMENSIONS` its declared name; a plain member's
+/// column takes its declared name from [`OutputColumns::with_display`].
+///
+/// # Errors
+///
+/// An item names a shared name bare (Snowflake's 010242).
+pub fn lower_shared_items(
+    shared: &crate::expand::SharedNames,
+    def: &crate::model::SemanticViewDefinition,
+    mut items: RequestItems,
+) -> Result<RequestItems, crate::expand::AmbiguousName> {
+    for (group, list) in [
+        (Group::Dimensions, &mut items.dimensions),
+        (Group::Metrics, &mut items.metrics),
+        (Group::Facts, &mut items.facts),
+    ] {
+        for item in list.iter_mut() {
+            let lowered = shared.lower_query_text(&item.member)?;
+            if lowered == item.member {
+                continue;
+            }
+            let written = crate::util::blank_sql_comments(&item.member)
+                .trim()
+                .to_string();
+            let refs = crate::expr_tokens::scan_references(&written);
+            let plain = matches!(refs.as_slice(), [r] if r.start == 0 && r.end == written.len());
+            if item.alias.is_none() {
+                if !plain {
+                    item.alias = Some(written);
+                } else if group == Group::Dimensions {
+                    // A fact read in DIMENSIONS is named after the fact
+                    // (`expr_items::crossed_member`), which is now its
+                    // internal name: name it as declared instead.
+                    let key = crate::ident::last_part_key(&lowered);
+                    let names = |n: &String| crate::ident::normalize_ident_part(n) == key;
+                    let is_fact = def.facts.iter().any(|f| names(&f.name))
+                        && !def.dimensions.iter().any(|d| names(&d.name));
+                    if is_fact {
+                        let column = crate::ident::parse_qualified_identifier(&lowered)
+                            .ok()
+                            .and_then(|mut parts| parts.pop())
+                            .unwrap_or_default();
+                        item.alias = shared.display(&column).map(str::to_string);
+                        item.default_alias = item.alias.is_some();
+                    }
+                }
+            }
+            item.member = lowered;
+        }
+    }
+    Ok(items)
+}
+
 /// How the expansion's output columns become the query's: which expansion
 /// column each output column takes, and its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +402,26 @@ impl OutputColumns {
         aliases: [&[Option<String>]; 3],
         order: [Group; 3],
     ) -> Result<Self, String> {
+        Self::with_display(names, names, aliases, order)
+    }
+
+    /// [`Self::new`], where a column without an alias is named `display[i]`
+    /// rather than the expansion's `names[i]`: a member whose name another
+    /// table's member shares is the expansion column `o.region`
+    /// (`expand::shared_names`) and the query's column `region`. Two such
+    /// columns of one name are told apart as Snowflake does, by a suffix on
+    /// the later one: `region`, `region_2`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`]; a column without an alias collides only with one
+    /// that has one.
+    pub fn with_display(
+        names: &[String],
+        display: &[String],
+        aliases: [&[Option<String>]; 3],
+        order: [Group; 3],
+    ) -> Result<Self, String> {
         let total: usize = aliases.iter().map(|a| a.len()).sum();
         if total != names.len() {
             return Err(format!(
@@ -334,21 +437,52 @@ impl OutputColumns {
                 .map(|g| aliases[*g as usize].len())
                 .sum()
         };
-        let mut columns = Vec::with_capacity(total);
+        // Each column's own name, which a suffix must not take from a later
+        // column (`region_2` listed after two `region`s).
+        let own: Vec<String> = Group::DEFAULT_ORDER
+            .iter()
+            .flat_map(|g| {
+                let start = start_of(*g);
+                aliases[*g as usize]
+                    .iter()
+                    .enumerate()
+                    .map(move |(k, alias)| {
+                        alias.clone().unwrap_or_else(|| display[start + k].clone())
+                    })
+            })
+            .collect();
+        let mut columns: Vec<(usize, String)> = Vec::with_capacity(total);
+        // Whether each column of `columns` is named without an alias.
+        let mut unaliased: Vec<bool> = Vec::with_capacity(total);
+        let taken = |columns: &[(usize, String)], name: &str| {
+            columns
+                .iter()
+                .position(|(_, other)| other.eq_ignore_ascii_case(name))
+        };
         for group in order {
             let start = start_of(group);
             for (k, alias) in aliases[group as usize].iter().enumerate() {
-                let name = alias.clone().unwrap_or_else(|| names[start + k].clone());
-                if let Some((_, other)) = columns
-                    .iter()
-                    .find(|(_, other): &&(usize, String)| other.eq_ignore_ascii_case(&name))
-                {
-                    return Err(format!(
-                        "two columns of the query are named '{other}'; give one of them \
-                         another name with AS"
-                    ));
+                let mut name = alias.clone().unwrap_or_else(|| display[start + k].clone());
+                if let Some(i) = taken(&columns, &name) {
+                    if alias.is_some() || !unaliased[i] {
+                        return Err(format!(
+                            "two columns of the query are named '{}'; give one of them \
+                             another name with AS",
+                            columns[i].1
+                        ));
+                    }
+                    let base = name;
+                    // At most `2 * total` names are taken or owned.
+                    name = (2..=2 * total + 2)
+                        .map(|n| format!("{base}_{n}"))
+                        .find(|candidate| {
+                            taken(&columns, candidate).is_none()
+                                && !own.iter().any(|o| o.eq_ignore_ascii_case(candidate))
+                        })
+                        .unwrap_or_default();
                 }
                 columns.push((start + k, name));
+                unaliased.push(alias.is_none());
             }
         }
         Ok(Self { columns })
@@ -374,6 +508,7 @@ mod tests {
         Item {
             member: member.to_string(),
             alias: alias.map(str::to_string),
+            default_alias: false,
         }
     }
 
@@ -641,5 +776,122 @@ mod tests {
         let err =
             OutputColumns::new(&n, [&[None], &[None], &[]], Group::DEFAULT_ORDER).unwrap_err();
         assert!(err.contains("internal error"), "{err}");
+    }
+
+    // --- Shared member names (Snowflake fixture `names`, Q4). ---------------
+
+    /// Two members of one declared name come out as `region` and `region_2`,
+    /// in output order, as Snowflake names them; the source columns stay the
+    /// expansion's.
+    #[test]
+    fn two_unaliased_columns_of_one_name_take_a_suffix() {
+        let expansion = names(&["c.region", "o.region", "o.cnt", "c.cnt"]);
+        let display = names(&["region", "region", "cnt", "cnt"]);
+        let out = OutputColumns::with_display(
+            &expansion,
+            &display,
+            [&[None, None], &[None, None], &[]],
+            Group::DEFAULT_ORDER,
+        )
+        .unwrap();
+        assert_eq!(
+            out.columns,
+            vec![
+                (0, "region".to_string()),
+                (1, "region_2".to_string()),
+                (2, "cnt".to_string()),
+                (3, "cnt_2".to_string()),
+            ]
+        );
+        assert!(!out.is_identity(&expansion));
+    }
+
+    /// A suffix skips a name already taken, in any case.
+    #[test]
+    fn a_suffix_skips_a_taken_name() {
+        let expansion = names(&["region_2", "c.region", "o.region"]);
+        let display = names(&["region_2", "Region", "region"]);
+        let out = OutputColumns::with_display(
+            &expansion,
+            &display,
+            [&[None, None, None], &[], &[]],
+            Group::DEFAULT_ORDER,
+        )
+        .unwrap();
+        assert_eq!(
+            out.columns
+                .iter()
+                .map(|(_, n)| n.as_str())
+                .collect::<Vec<_>>(),
+            vec!["region_2", "Region", "region_3"]
+        );
+    }
+
+    /// A suffix never takes a name a later column has as its own.
+    #[test]
+    fn a_suffix_skips_a_name_a_later_column_has() {
+        let expansion = names(&["o.region", "c.region", "region_2"]);
+        let display = names(&["region", "region", "region_2"]);
+        let out = OutputColumns::with_display(
+            &expansion,
+            &display,
+            [&[None, None, None], &[], &[]],
+            Group::DEFAULT_ORDER,
+        )
+        .unwrap();
+        assert_eq!(
+            out.columns
+                .iter()
+                .map(|(_, n)| n.as_str())
+                .collect::<Vec<_>>(),
+            vec!["region", "region_3", "region_2"]
+        );
+    }
+
+    /// An alias still may not repeat a name, nor may a name repeat an alias.
+    #[test]
+    fn an_alias_colliding_with_a_column_is_still_refused() {
+        let expansion = names(&["c.region", "o.region"]);
+        let display = names(&["region", "region"]);
+        for aliases in [
+            [Some("region".to_string()), None],
+            [None, Some("REGION".to_string())],
+        ] {
+            let err = OutputColumns::with_display(
+                &expansion,
+                &display,
+                [&aliases, &[], &[]],
+                Group::DEFAULT_ORDER,
+            )
+            .unwrap_err();
+            assert!(err.contains("two columns of the query are named"), "{err}");
+        }
+    }
+    /// A shared fact's declared name in DIMENSIONS is a default name, not an
+    /// alias: two of them take a suffix where two aliases would be refused.
+    #[test]
+    fn default_names_take_a_suffix_where_aliases_are_refused() {
+        let mut a = item("o.\"o.amount\"", Some("amount"));
+        let mut b = item("c.\"c.amount\"", Some("amount"));
+        a.default_alias = true;
+        b.default_alias = true;
+        let items = [a, b];
+        let expanded = vec!["o.\"o.amount\"".to_string(), "c.\"c.amount\"".to_string()];
+        let aliases = aliases_for(&items, &expanded).unwrap();
+        assert_eq!(aliases, vec![None, None]);
+        let display: Vec<String> = default_names_for(&items, &expanded)
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect();
+        let names = vec!["x1".to_string(), "x2".to_string()];
+        let out = OutputColumns::with_display(
+            &names,
+            &display,
+            [&aliases, &[], &[]],
+            Group::DEFAULT_ORDER,
+        )
+        .unwrap();
+        let shown: Vec<&str> = out.columns.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(shown, ["amount", "amount_2"]);
     }
 }

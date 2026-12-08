@@ -495,6 +495,7 @@ fn a_window_query_is_not_routed_to_a_materialization() {
     let view = |order: [usize; 3]| {
         let mut def = books(order);
         def.materializations.push(crate::model::Materialization {
+            columns: Vec::new(),
             name: "pages_by_title".to_string(),
             table: "mat_pages_by_title".to_string(),
             dimensions: vec!["title".to_string()],

@@ -6,7 +6,7 @@ use crate::util::suggest_closest;
 
 use super::error::QueryError;
 use super::expr_items::{lower_expression_items, ItemError};
-use super::items::{aliases_for, OutputColumns, RequestItems};
+use super::items::{aliases_for, default_names_for, OutputColumns, RequestItems};
 use crate::expand::wildcard::{expand_wildcards, WildcardItemType};
 
 use super::wire::parse_varchar_list;
@@ -202,6 +202,24 @@ unsafe fn explain_semantic_view_bind_body(
 
     let def = SemanticViewDefinition::from_json(&view_name, &json_str)?;
 
+    // Members of different tables that share a name take table-scoped
+    // internal names, and the request names them so (`expand::shared_names`):
+    // everything below sees one name per member.
+    let ambiguous = |detail| {
+        QueryError::from(crate::expand::ExpandError::AmbiguousName {
+            view_name: view_name.clone(),
+            detail,
+        })
+        .to_string()
+    };
+    let shared = crate::expand::SharedNames::of(&def);
+    let def = match &shared {
+        Some(_) => crate::expand::lower_shared_names(&def)
+            .map_err(ambiguous)?
+            .into_owned(),
+        None => def,
+    };
+
     // `$1`, `$2`, ... in the predicate are the values of `params`, which the
     // shim puts in their place when it plans the expansion (TECH-DEBT #105).
     if let Some(raw) = &where_clause {
@@ -222,6 +240,10 @@ unsafe fn explain_semantic_view_bind_body(
     )?;
     let crate::variables::Bound { def, substitution } = bound;
     let where_clause = where_clause.map(|w| substitution.apply(&w));
+    let where_clause = match (&shared, where_clause) {
+        (Some(shared), Some(w)) => Some(shared.lower_query_text(&w).map_err(ambiguous)?),
+        (_, w) => w,
+    };
 
     // The items are parsed and checked as semantic_view() checks them: a member
     // requested twice with different aliases, or two output columns with one
@@ -236,6 +258,10 @@ unsafe fn explain_semantic_view_bind_body(
     };
     let items =
         RequestItems::parse(&dimensions, &metrics, &facts, &column_order).map_err(invalid)?;
+    let items = match &shared {
+        Some(shared) => super::items::lower_shared_items(shared, &def, items).map_err(ambiguous)?,
+        None => items,
+    };
     // An expression item becomes a member of the query's own copy of the
     // definition (TECH-DEBT #76). Wildcards expand against the stored one, so
     // that `o.*` takes in no expression item.
@@ -317,8 +343,27 @@ unsafe fn explain_semantic_view_bind_body(
         .map_err(|e| lowered.relabel(&QueryError::from(lowered.for_request(e)).to_string()))?;
     let column_names = crate::expand::output_column_names(&view_name, def, &req)
         .map_err(|e| lowered.relabel(&QueryError::from(lowered.for_request(e)).to_string()))?;
-    OutputColumns::new(
+    let mut display: Vec<String> = column_names
+        .iter()
+        .map(|c| {
+            shared
+                .as_ref()
+                .and_then(|s| s.display(c))
+                .map_or_else(|| c.clone(), str::to_string)
+        })
+        .collect();
+    // The dimensions' columns come first.
+    for (shown, default) in display
+        .iter_mut()
+        .zip(default_names_for(&items.dimensions, &dimensions))
+    {
+        if let Some(name) = default {
+            *shown = name;
+        }
+    }
+    OutputColumns::with_display(
         &column_names,
+        &display,
         [&dimension_aliases, &metric_aliases, &fact_aliases],
         items.order,
     )
@@ -338,7 +383,15 @@ unsafe fn explain_semantic_view_bind_body(
                     .labels
                     .iter()
                     .find(|(member, _)| crate::ident::ident_matches(member, n))
-                    .map_or(n.as_str(), |(_, text)| text.as_str())
+                    .map_or_else(
+                        || {
+                            shared
+                                .as_ref()
+                                .and_then(|s| s.written(n))
+                                .unwrap_or_else(|| n.clone())
+                        },
+                        |(_, text)| text.clone(),
+                    )
             })
             .collect::<Vec<_>>()
             .join(", ")

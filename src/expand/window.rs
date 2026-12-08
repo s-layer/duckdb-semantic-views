@@ -665,11 +665,12 @@ mod tests {
     }
 
     /// Two metrics sharing a stored name (reviewbot on #381): window `w` on
-    /// `t1` and an ordinary `w` on `sales`. `CREATE` refuses the pair, but the
-    /// public `expand()` does not. Queried as `w` and `sales.w`, the outer query
-    /// resolves them to the two different metrics, and the inner query read
-    /// `sales.w`'s stored name `w` as the window, recursing without end. A
-    /// check comparing names, not metrics, let it through.
+    /// `t1` and an ordinary `w` on `sales`. Queried as `w` and `sales.w`, the
+    /// outer query resolved them to the two different metrics, and the inner
+    /// query read `sales.w`'s stored name `w` as the window, recursing without
+    /// end. Since two tables may each hold a `w` (Snowflake parity), the bare
+    /// `w` is ambiguous, and the two named with their tables are two metrics
+    /// whose names the inner query cannot mix up.
     #[test]
     fn queried_metric_sharing_a_window_name_is_refused() {
         let def = minimal_def("t1", "store", "store", "x", "SUM(quantity)")
@@ -697,16 +698,23 @@ mod tests {
             metrics: vec![MetricName::new("w"), MetricName::new("sales.w")],
         };
 
-        let err = expand("test_view", &def, &req)
-            .expect_err("a name the inner query reads as another metric is refused");
+        let err = expand("test_view", &def, &req).expect_err("a bare `w` is ambiguous");
         assert!(
             matches!(
                 &err,
-                ExpandError::InnerMetricNameMisread { name, read_as, .. }
-                    if name == "w" && read_as.as_deref() == Some("w")
+                ExpandError::AmbiguousName { detail, .. }
+                    if detail.name == "w" && detail.tables == ["sales", "t1"]
             ),
             "got: {err}"
         );
+        for (name, reads) in [("t1.w", "AVG("), ("sales.w", "THEN price END")] {
+            let req = QueryRequest {
+                metrics: vec![MetricName::new(name)],
+                ..req.clone()
+            };
+            let sql = expand("test_view", &def, &req).unwrap();
+            assert!(sql.contains(reads), "{name} reads {reads}: {sql}");
+        }
     }
 
     /// Single window metric with 3 dims -- CTE with GROUP BY all dims,

@@ -199,6 +199,7 @@ fn request(case: &Case) -> QueryRequest {
 fn old_and_merged(case: &Case) -> (SemanticViewDefinition, SemanticViewDefinition) {
     let mut old = def(&body(None));
     old.materializations = vec![Materialization {
+        columns: Vec::new(),
         name: "mat".to_string(),
         table: "mat".to_string(),
         dimensions: case.mat_dims.iter().map(ToString::to_string).collect(),

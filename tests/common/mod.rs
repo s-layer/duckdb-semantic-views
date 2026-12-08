@@ -618,6 +618,7 @@ pub fn arb_canonical_def() -> impl Strategy<Value = SemanticViewDefinition> {
                                     }
                                 }
                                 Materialization {
+                                    columns: Vec::new(),
                                     // Distinct so entry names never collide.
                                     name: distinct_name(&name_base, i),
                                     // Bare, safe physical table name.

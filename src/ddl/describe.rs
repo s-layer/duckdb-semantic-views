@@ -525,7 +525,11 @@ fn collect_fact_rows(
             object_name: fact.name.clone(),
             parent_entity: parent.clone(),
             property: "DATA_TYPE".to_string(),
-            property_value: types.fact(&fact.name, fact.output_type.as_ref()),
+            property_value: types.fact(
+                fact.source_table.as_deref(),
+                &fact.name,
+                fact.output_type.as_ref(),
+            ),
         });
         if let Some(ref comment) = fact.comment {
             rows.push(DescribeRow {
@@ -674,7 +678,11 @@ fn collect_dimension_rows(
             object_name: dim.name.clone(),
             parent_entity: parent.clone(),
             property: "DATA_TYPE".to_string(),
-            property_value: types.dimension(&dim.name, dim.output_type.as_ref()),
+            property_value: types.dimension(
+                dim.source_table.as_deref(),
+                &dim.name,
+                dim.output_type.as_ref(),
+            ),
         });
         if let Some(ref comment) = dim.comment {
             rows.push(DescribeRow {
@@ -769,7 +777,11 @@ fn collect_metric_rows(
             object_name: metric.name.clone(),
             parent_entity: parent.clone(),
             property: "DATA_TYPE".to_string(),
-            property_value: types.metric(&metric.name, metric.output_type.as_ref()),
+            property_value: types.metric(
+                metric.source_table.as_deref(),
+                &metric.name,
+                metric.output_type.as_ref(),
+            ),
         });
         if let Some(ref comment) = metric.comment {
             rows.push(DescribeRow {

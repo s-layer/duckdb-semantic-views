@@ -225,6 +225,7 @@ pub fn lower_expression_items(
             *item = Item {
                 member: quote_ident(&name),
                 alias: Some(item.alias.take().or(crossed).unwrap_or(text)),
+                default_alias: item.default_alias,
             };
         }
     }
@@ -645,7 +646,8 @@ impl<'d> Lowering<'d, '_> {
             match self.resolve(&r, true)? {
                 Resolved::Metric(m) => {
                     names_any = true;
-                    out.replace(r.start..r.end, &quote_ident(&m.name));
+                    // A name stored quoted is that one identifier.
+                    out.replace(r.start..r.end, &quote_stored_ident(&m.name));
                 }
                 Resolved::RowLevel(member, _, _) => {
                     return Err(invalid(format!(
@@ -767,11 +769,15 @@ impl<'d> Lowering<'d, '_> {
                 Member::Dimension(d) => format!("({})", d.expr),
                 // A fact by its name, qualified when it has a table, as fact
                 // inlining keys it, and in brackets when a field path follows,
-                // so that inlining still sees the fact's name on its own.
+                // so that inlining still sees the fact's name on its own. A
+                // name stored quoted (`"Big Amount"`, a shared name's
+                // `"o.amount"`) is that one identifier, not quoted again.
                 Member::Fact(f) => {
                     let name = match &f.source_table {
-                        Some(t) => format!("{}.{}", quote_stored_ident(t), quote_ident(&f.name)),
-                        None => quote_ident(&f.name),
+                        Some(t) => {
+                            format!("{}.{}", quote_stored_ident(t), quote_stored_ident(&f.name))
+                        }
+                        None => quote_stored_ident(&f.name),
                     };
                     if field_at < r.raw.len() {
                         format!("({name})")

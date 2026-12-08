@@ -116,6 +116,7 @@ fn parse_single_materialization_entry(
     let (table, dim_names, met_names) = parse_materialization_sub_body(name, sub_body)?;
 
     Ok(Materialization {
+        columns: Vec::new(),
         name: name.to_string(),
         table,
         dimensions: dim_names,

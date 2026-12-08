@@ -1308,7 +1308,7 @@ CREATE SEMANTIC VIEW dup_ok AS TABLES (o AS dcs_orders PRIMARY KEY (id)) DIMENSI
 statement error
 CREATE SEMANTIC VIEW dup_short AS TABLES (o AS dcs_orders PRIMARY KEY (id)) DIMENSIONS (o.r AS o.region, o.r AS o.id)
 ----
-duplicate name 'r': dimension 'r' collides with dimension 'r' -- dimension, metric, and fact names share one namespace and are case-insensitive (quoting does not make a name distinct)
+duplicate name 'r': dimension 'r' collides with dimension 'r' on table 'o' -- a table's dimension, metric, and fact names share one namespace and are case-insensitive (quoting does not make a name distinct)
 
 # S-391: rewrite.rs::write_error_to_buffer_truncates_at_char_boundary — an error message longer than 1024 bytes reaches the user whole (the dimension name is 600 two-byte `é`; the message used to stop after 1022 bytes, mid-name, before "collides ...", TECH-DEBT #98) [text]
 statement ok

@@ -237,10 +237,11 @@ $$;
 ----
 field 'region' of dataset 'orders' has no expression in a dialect DuckDB reads
 
-# Ossie scopes a field's name to its dataset; a view's member names are one
-# namespace (dbt Core writes such documents).
-statement error
-CREATE SEMANTIC VIEW oi_bad FROM OSSIE YAML $$
+# Ossie scopes a field's name to its dataset, as a view scopes a member's
+# name to its table (dbt Core writes such documents): each dataset's `region`
+# is its table's dimension, named with its table in a query.
+statement ok
+CREATE SEMANTIC VIEW oi_shared FROM OSSIE YAML $$
 version: 0.1.1
 semantic_model:
   - name: m
@@ -258,8 +259,21 @@ semantic_model:
     relationships:
       - {name: r, from: orders, to: customers, from_columns: [customer_id], to_columns: [id]}
 $$;
+
+query TT rowsort
+SELECT region, region_2 FROM semantic_view('oi_shared', dimensions := ['orders.region', 'customers.region']);
 ----
-duplicate name 'region'
+East	Ann
+East	Bo
+West	Ann
+
+statement error
+SELECT * FROM semantic_view('oi_shared', dimensions := ['region']);
+----
+ambiguous name 'region', which is a member of more than one table (customers and orders); name it with its table: customers.region or orders.region
+
+statement ok
+DROP SEMANTIC VIEW oi_shared;
 
 # The member check every CREATE runs: a column the table does not have.
 statement error

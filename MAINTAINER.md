@@ -127,6 +127,11 @@ src/
 ├── expand/                    # Query expansion: definition + QueryRequest → SQL (pure, always compiled)
 │   ├── mod.rs resolution.rs join_resolver.rs sql_gen.rs select_spec.rs types.rs
 │   ├── facts.rs fan_trap.rs semi_additive.rs wildcard.rs role_playing.rs materialization.rs
+│   ├── shared_names.rs        #   members of two tables sharing a name (Snowflake parity): renamed to
+│   │                          #   table-scoped internal names (`"o.region"`) and every reference with
+│   │                          #   them, first in `expand()`, CREATE's checks, member typing and the
+│   │                          #   query bind; a bare shared name in a query or derived metric is
+│   │                          #   ambiguous; `SharedNames::display` names the output column back
 │   ├── window.rs              #   window metrics: expands the query without them (each window's inner
 │   │                          #   metric added) as `__sv_agg`, then computes the windows over its rows
 │   ├── many_to_many.rs        #   direct many-to-many relationships (Phase 8.4): each is read through a

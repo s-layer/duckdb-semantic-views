@@ -657,6 +657,10 @@ Name Resolution
 
 Dimension, metric, and fact names are resolved case-insensitively, following DuckDB's identifier semantics: matching ignores case whether the reference is written unquoted (``region``, ``REGION``) or double-quoted (``"Region"``), in the construct or as a string in a ``semantic_view()`` list (``'region'``, ``'"Region"'``) -- DuckDB treats double-quoted identifiers as case-insensitive too, so quoting a reference only lets it carry whitespace or special characters, it does not make it case-sensitive. Names can optionally be table-qualified (e.g., ``o.region``), which matches against the ``source_table`` alias of the dimension, metric, or fact.
 
+**A name two tables share.** Two tables may each hold a member of one name (see :ref:`member names <ref-create-member-names>`). A query names such a member with its table, wherever it names it: in ``DIMENSIONS``, ``METRICS`` or ``FACTS``, inside an expression item, and in ``WHERE``. The bare name is ambiguous, as in Snowflake, even when only one of the members could serve the query (see :ref:`ref-err-ambiguous-name`). Each column is named after the member, without its table, so a query of ``o.region`` and ``c.region`` returns the columns ``region`` and ``region_2``, in that order; an alias names either one yourself. ``o.*`` takes in ``o``'s own members.
+
+.. versionadded:: 0.22.0
+
 Wildcard patterns (``alias.*``) are expanded before name resolution. The expansion respects ``PRIVATE`` access modifiers -- private items are excluded.
 
 If a name does not match any defined dimension, metric, or fact, the error message lists available names and suggests the closest match (if one exists within 3 edits).

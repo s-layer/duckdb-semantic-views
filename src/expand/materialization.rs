@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use crate::model::{Dimension, Materialization, Metric, SemanticViewDefinition};
 
-use super::resolution::{qualify_and_quote_table_ref, quote_stored_ident};
+use super::resolution::{qualify_and_quote_table_ref, quote_ident, quote_stored_ident};
 
 /// Find the materialization whose declared dimension and metric name sets
 /// EXACTLY match the requested ones (case-insensitive), honoring the routing
@@ -65,15 +65,51 @@ fn find_matching_materialization<'a>(
         let mat_dims: HashSet<String> = mat
             .dimensions
             .iter()
-            .map(|d| crate::ident::normalize_ident_part(d))
+            .map(|d| {
+                entry_key(d, def.dimensions.iter().map(|x| x.name.as_str()), || {
+                    super::resolution::find_dimension(def, d).map(|x| x.name.as_str())
+                })
+            })
             .collect();
         let mat_mets: HashSet<String> = mat
             .metrics
             .iter()
-            .map(|m| crate::ident::normalize_ident_part(m))
+            .map(|m| {
+                entry_key(m, def.metrics.iter().map(|x| x.name.as_str()), || {
+                    super::resolution::find_metric(def, m).map(|x| x.name.as_str())
+                })
+            })
             .collect();
         mat_dims == req_dims && mat_mets == req_mets
     })
+}
+
+/// The key of the member a materialization entry names, as the requested
+/// members are keyed: the member whose name the entry is (`region`, or a
+/// shared member's internal name `"o.region"`, `expand::shared_names`), else
+/// the member it names with its table (`o.region` for an `o` member
+/// `region`). An entry naming no member keeps a key no member has.
+fn entry_key<'a>(
+    entry: &str,
+    mut names: impl Iterator<Item = &'a str>,
+    qualified: impl FnOnce() -> Option<&'a str>,
+) -> String {
+    let key = crate::ident::normalize_ident_part(entry);
+    if names.any(|n| crate::ident::normalize_ident_part(n) == key) {
+        return key;
+    }
+    qualified().map_or_else(|| format!("\u{0}{key}"), crate::ident::normalize_ident_part)
+}
+
+/// The column of `mat`'s table that holds member `name`: the member's own
+/// name, or for a member two tables share the declared name
+/// (`Materialization::columns`: `"o.region"` is the column `region`).
+fn table_column(mat: &Materialization, name: &str) -> String {
+    let key = crate::ident::normalize_ident_part(name);
+    mat.columns.iter().find(|(k, _)| *k == key).map_or_else(
+        || quote_stored_ident(name),
+        |(_, column)| quote_ident(column),
+    )
 }
 
 /// Attempt to route a query to a materialization table.
@@ -87,7 +123,7 @@ pub(crate) fn try_route_materialization(
     resolved_mets: &[&Metric],
 ) -> Option<String> {
     find_matching_materialization(def, resolved_dims, resolved_mets)
-        .map(|mat| build_materialized_sql(&mat.table, def, resolved_dims, resolved_mets))
+        .map(|mat| build_materialized_sql(mat, def, resolved_dims, resolved_mets))
 }
 
 /// Name of the materialization that would be selected for routing, or `None`.
@@ -112,29 +148,27 @@ pub(crate) fn find_routing_materialization_name<'a>(
 /// dimension and metric names. The SQL simply selects them by name,
 /// applying `output_type` casts when declared.
 fn build_materialized_sql(
-    table: &str,
+    mat: &Materialization,
     def: &SemanticViewDefinition,
     dims: &[&Dimension],
     mets: &[&Metric],
 ) -> String {
+    let table = mat.table.as_str();
     let mut items: Vec<String> = Vec::with_capacity(dims.len() + mets.len());
-
+    let mut select = |name: &str, output_type: Option<&String>| {
+        let out = quote_stored_ident(name);
+        let col = table_column(mat, name);
+        items.push(match output_type {
+            Some(type_str) => format!("    CAST({col} AS {type_str}) AS {out}"),
+            None if col == out => format!("    {col}"),
+            None => format!("    {col} AS {out}"),
+        });
+    };
     for dim in dims {
-        let col = quote_stored_ident(&dim.name);
-        if let Some(ref type_str) = dim.output_type {
-            items.push(format!("    CAST({col} AS {type_str}) AS {col}"));
-        } else {
-            items.push(format!("    {col}"));
-        }
+        select(&dim.name, dim.output_type.as_ref());
     }
-
     for met in mets {
-        let col = quote_stored_ident(&met.name);
-        if let Some(ref type_str) = met.output_type {
-            items.push(format!("    CAST({col} AS {type_str}) AS {col}"));
-        } else {
-            items.push(format!("    {col}"));
-        }
+        select(&met.name, met.output_type.as_ref());
     }
 
     let mut sql = String::with_capacity(128);

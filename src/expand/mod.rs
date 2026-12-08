@@ -15,6 +15,7 @@ mod resolution;
 mod role_playing;
 mod select_spec;
 mod semi_additive;
+mod shared_names;
 mod sql_gen;
 mod types;
 mod where_clause;
@@ -73,6 +74,8 @@ mod tests_join_emission_regression;
 #[cfg(test)]
 mod tests_per_grain;
 #[cfg(all(test, not(feature = "extension")))]
+mod tests_shared_names;
+#[cfg(all(test, not(feature = "extension")))]
 mod tests_shared_tables;
 #[cfg(all(test, not(feature = "extension")))]
 mod tests_window_partition;
@@ -123,6 +126,8 @@ pub use resolution::{
     body_qualifier, qualify_and_quote_table_ref, quote_ident, quote_ident_if_needed,
     quote_stored_ident, quote_table_ref, table_source, temp_table_candidates, temp_table_name,
 };
+pub(crate) use shared_names::members as members_with_tables;
+pub use shared_names::{lower_request, lower_shared_names, AmbiguousName, SharedNames};
 pub use sql_gen::{expand, output_column_names};
 pub use types::{
     DimensionName, ExpandError, FactName, FanTrapError, MetricFanTrapError, MetricName,

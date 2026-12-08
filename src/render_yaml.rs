@@ -202,6 +202,7 @@ mod tests {
     fn handles_definition_with_materializations() {
         let mut def = def_with_internals();
         def.materializations = vec![Materialization {
+            columns: Vec::new(),
             name: "daily_rev".to_string(),
             table: "daily_revenue_agg".to_string(),
             dimensions: vec!["region".to_string()],

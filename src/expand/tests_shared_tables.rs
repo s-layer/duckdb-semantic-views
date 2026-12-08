@@ -506,6 +506,7 @@ fn q8_dims_only_across_two_bridges_is_refused() {
 fn q8_is_refused_beside_a_materialization_of_its_dimensions() {
     let mut view = qv();
     view.materializations = vec![crate::model::Materialization {
+        columns: Vec::new(),
         name: "titles_by_country".to_string(),
         table: "titles_by_country".to_string(),
         dimensions: vec!["title".to_string(), "country".to_string()],

@@ -267,35 +267,29 @@ Syntax errors in semantic-view statements
 Duplicate or colliding names
 ----------------------------
 
+.. versionchanged:: 0.22.0
+
+   Two tables may each hold a member of one name, as in Snowflake. Before,
+   every dimension, metric and fact name in a view had to be unique.
+
 .. code-block:: text
 
    duplicate name '<name>': <kind> '<name>' collides with <kind> '<other>'
-   -- dimension, metric, and fact names share one namespace and are
-   case-insensitive
+   on table '<alias>' -- a table's dimension, metric, and fact names share one
+   namespace and are case-insensitive
 
-**Cause:** Two items in the same semantic view share a name. Dimensions, metrics, and facts are resolved from one namespace at query time, so the collision may be within a kind (two metrics named ``revenue``) or across kinds (a dimension and a metric both named ``amount``). The comparison is case-insensitive, so ``region`` and ``Region`` collide.
+   duplicate name '<name>': derived metric '<name>' collides with <kind>
+   '<alias>.<other>' -- a name declared without a table may not also be a
+   table's member name
 
-**Fix:** Rename one of the items so that every dimension, metric, and fact name is unique (ignoring case).
+**Cause:** A table's dimensions, metrics, and facts share one namespace, so two of its members collide whether they are of one kind (two metrics named ``revenue`` on ``o``) or of two (a dimension and a metric both named ``amount`` on ``o``). The comparison is case-insensitive, so ``region`` and ``Region`` collide. A derived metric belongs to no table, and its name may be no table's member name. Members of *different* tables may share a name: see :ref:`ref-err-ambiguous-name` for how a query names one.
 
-.. code-block:: sql
-
-   -- This will fail: "duplicate name 'Region': dimension 'Region' collides
-   -- with dimension 'region' ..."
-   DIMENSIONS (
-       o.region AS o.region,
-       c.Region AS c.sales_region
-   )
-
-   -- Fix: use distinct names
-   DIMENSIONS (
-       o.order_region AS o.region,
-       c.customer_region AS c.sales_region
-   )
+**Fix:** Rename one of the members.
 
 .. code-block:: sql
 
    -- This will fail: "duplicate name 'Amount': metric 'Amount' collides
-   -- with dimension 'amount' ..."
+   -- with dimension 'amount' on table 'o' ..."
    DIMENSIONS (
        o.amount AS o.amount_category
    )
@@ -311,9 +305,37 @@ Duplicate or colliding names
        o.total_amount AS SUM(o.amount)
    )
 
+   -- Fine: the two `region` dimensions are on different tables
+   DIMENSIONS (
+       o.region AS o.ship_region,
+       c.region AS c.home_region
+   )
+
 .. note::
 
-   The name uniqueness check runs at ``CREATE`` (and ``ALTER``) time, before the view definition is persisted. It is independent of the query-time duplicate checks described in :ref:`the next section <ref-err-query>`, which catch the same dimension or metric being requested twice in a single ``semantic_view()`` call. Semantic views created before this check existed keep working at query time: lookups resolve to the first declaration.
+   The name check runs at ``CREATE`` (and ``ALTER``) time, before the view definition is persisted. It is independent of the query-time duplicate checks described in :ref:`the next section <ref-err-query>`, which catch the same dimension or metric being requested twice in a single ``semantic_view()`` call.
+
+
+.. _ref-err-ambiguous-name:
+
+Ambiguous name
+--------------
+
+.. versionadded:: 0.22.0
+
+.. code-block:: text
+
+   semantic view '<view>': ambiguous name '<name>', which is a member of more
+   than one table (<alias> and <alias>); name it with its table: <alias>.<name>
+   or <alias>.<name>
+
+   derived metric '<metric>' names '<name>', which is a member of more than
+   one table (<alias> and <alias>); name it with its table: <alias>.<name> or
+   <alias>.<name>
+
+**Cause:** Two tables hold a member of that name, and a query (in ``DIMENSIONS``, ``METRICS``, ``FACTS``, an expression item or the ``WHERE`` clause) or a derived metric or materialization names it without its table. As in Snowflake, the bare name is ambiguous even when only one of the members could serve the query. A table's own member expressions may name it bare: there it means that table's member.
+
+**Fix:** Name the member with its table, as the message suggests: ``dimensions := ['o.region']``, ``WHERE c.region = 'EU'``, ``METRICS o.total / c.customer_count``. When a query reads both, the second column is named ``region_2``; give either an alias with ``AS`` to name it yourself.
 
 
 .. _ref-err-member-bind:

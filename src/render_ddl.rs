@@ -1633,6 +1633,7 @@ mod tests {
         use crate::model::Materialization;
         let mut def = minimal_def();
         def.materializations = vec![Materialization {
+            columns: Vec::new(),
             name: "daily_rev".to_string(),
             table: "daily_revenue_agg".to_string(),
             dimensions: vec!["region".to_string()],
@@ -1676,6 +1677,7 @@ mod tests {
         use crate::model::Materialization;
         let mut def = minimal_def();
         def.materializations = vec![Materialization {
+            columns: Vec::new(),
             name: "mat1".to_string(),
             table: "t1".to_string(),
             dimensions: vec!["region".to_string()],
@@ -1957,12 +1959,14 @@ mod tests {
         let mut def = minimal_def();
         def.materializations = vec![
             Materialization {
+                columns: Vec::new(),
                 name: "daily_rev".to_string(),
                 table: "daily_revenue_agg".to_string(),
                 dimensions: vec!["region".to_string()],
                 metrics: vec!["revenue".to_string()],
             },
             Materialization {
+                columns: Vec::new(),
                 name: "monthly_rev".to_string(),
                 table: "monthly_agg".to_string(),
                 dimensions: vec![],

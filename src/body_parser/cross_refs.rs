@@ -60,6 +60,22 @@ fn dimension_exists(dimensions: &[Dimension], reference: &str) -> bool {
     })
 }
 
+/// Does `reference` name one of `metrics`, bare or as `alias.metric_name`
+/// ([`dimension_exists`]'s rule)?
+fn metric_exists(metrics: &[Metric], reference: &str) -> bool {
+    metrics.iter().any(|m| {
+        if ident_matches(&m.name, reference) {
+            return true;
+        }
+        if let Some((alias_part, name_part)) = split_qualified_identifier(reference) {
+            if let Some(ref src) = m.source_table {
+                return ident_matches(src, alias_part) && ident_matches(&m.name, name_part);
+            }
+        }
+        false
+    })
+}
+
 /// Phase 47 / Phase 68 B1 (D-08): every `NON ADDITIVE BY` dimension must name
 /// a declared dimension, bare or dotted.
 fn validate_non_additive_by(dimensions: &[Dimension], metrics: &[Metric]) -> Result<(), String> {
@@ -155,7 +171,8 @@ fn validate_window_references(dimensions: &[Dimension], metrics: &[Metric]) -> R
 }
 
 /// Phase 54: materialization names must be unique (case-folded), and every
-/// dimension / metric a materialization lists must be declared.
+/// dimension / metric a materialization lists must be declared, named bare or
+/// with its table (as a member two tables share must be).
 fn validate_materialization_references(
     dimensions: &[Dimension],
     metrics: &[Metric],
@@ -172,7 +189,7 @@ fn validate_materialization_references(
     let met_names = metric_names(metrics);
     for mat in materializations {
         for dim_name in &mat.dimensions {
-            if !dimensions.iter().any(|d| ident_matches(&d.name, dim_name)) {
+            if !dimension_exists(dimensions, dim_name) {
                 return Err(with_suggestion(
                     format!(
                         "Materialization '{}': dimension '{}' not found in semantic view dimensions.",
@@ -184,7 +201,7 @@ fn validate_materialization_references(
             }
         }
         for met_name in &mat.metrics {
-            if !metrics.iter().any(|m| ident_matches(&m.name, met_name)) {
+            if !metric_exists(metrics, met_name) {
                 return Err(with_suggestion(
                     format!(
                         "Materialization '{}': metric '{}' not found in semantic view metrics.",

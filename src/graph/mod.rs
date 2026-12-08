@@ -27,7 +27,7 @@ pub use facts::{find_fact_references, validate_facts};
 pub use lod::validate_lod;
 pub use member_exprs::validate_member_expressions;
 pub use member_refs::validate_member_references;
-pub use names::validate_name_uniqueness;
+pub use names::{validate_member_names, validate_name_uniqueness};
 pub(crate) use relationship::{find_relationship, RelNameMatch};
 pub use relationship::{validate_graph, RelationshipGraph};
 pub use same_table_metrics::{has_same_table_metric_refs, validate_same_table_metric_refs};
@@ -124,11 +124,11 @@ pub fn check_for_create(
         )));
     }
 
-    // 3. Graph validations. Name uniqueness runs first (SG-13): dimensions,
-    //    metrics, and facts share one request namespace at query time, so
-    //    collisions -- within a kind or across kinds, case-insensitive --
-    //    are rejected at define time. Read paths keep first-match behavior
-    //    for legacy catalog rows that predate this check.
+    // 3. Graph validations. Name rules run first (SG-13): a table's
+    //    dimensions, metrics, and facts share one namespace, so collisions --
+    //    within a kind or across kinds, case-insensitive -- are rejected at
+    //    define time. Once shared names are lowered, every name is unique in
+    //    the view, which `validate_name_uniqueness` confirms.
     // Phase 8.4: the checks see each many-to-many relationship as the query
     // reads it, through its table of keys (`expand::lower_many_to_many`), so a
     // check that walks the relationships finds no step across one: a dimension
@@ -136,6 +136,16 @@ pub fn check_for_create(
     // The relationships as declared are checked too, after name uniqueness,
     // so a self-reference or a cycle through a many-to-many relationship is
     // refused as any other is.
+    // Member names are scoped to their table, as in Snowflake: two tables
+    // may each hold a member of one name. Checked as declared; then the
+    // checks below see each shared name as the query reads it, under a
+    // table-scoped internal name (`expand::lower_shared_names`), so a
+    // derived metric that names one bare is refused here.
+    validate_member_names(def)?;
+    let declared_many_to_many = crate::expand::has_many_to_many(def);
+    let shared = crate::expand::lower_shared_names(def)
+        .map_err(|e| crate::errors::ParseError::positionless(e.to_string()))?;
+    let def = &*shared;
     let bridged = crate::expand::lower_many_to_many(def);
     // Phase 8.5: an LOD expression is checked as written, then the checks
     // below see it as the query reads it, through a hidden table of its own
@@ -144,7 +154,7 @@ pub fn check_for_create(
     let lowered = crate::expand::lower_lod(&bridged);
     let checked = &*lowered;
     validate_name_uniqueness(checked)?;
-    if crate::expand::has_many_to_many(def) {
+    if declared_many_to_many {
         validate_graph(def)?;
     }
     validate_graph(checked)?;
