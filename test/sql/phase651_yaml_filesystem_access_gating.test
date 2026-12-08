@@ -158,6 +158,21 @@ $$
 statement ok
 DROP SEMANTIC VIEW v_inline_ossie
 
+# A view already there is left alone without reading its file, so IF NOT
+# EXISTS over the existing v_inline is a no-op under the closed gate, for
+# both file forms. A plain CREATE says the view exists, not that the gate
+# refused the file.
+statement ok
+CREATE SEMANTIC VIEW IF NOT EXISTS v_inline FROM YAML FILE '__TEST_DIR__/p651_ok.yaml'
+
+statement ok
+CREATE SEMANTIC VIEW IF NOT EXISTS v_inline FROM OSSIE YAML FILE '__TEST_DIR__/p651_ok.yaml'
+
+statement error
+CREATE SEMANTIC VIEW v_inline FROM YAML FILE '__TEST_DIR__/p651_ok.yaml'
+----
+already exists
+
 # Cleanup the inline view (DROP itself does not touch the filesystem,
 # so it is unaffected by the closed gate).
 statement ok
