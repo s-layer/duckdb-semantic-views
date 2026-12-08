@@ -167,7 +167,9 @@ EU	300.00
 
 # ============================================================
 # Test 5: the bare filter name is substituted with its declared expression,
-# emitted before the GROUP BY.
+# emitted before the GROUP BY. Its `o.country` is the dimension `country`,
+# as in Snowflake (TECH-DEBT #116), inlined in parentheses: here the
+# dimension's own column.
 # ============================================================
 
 query T
@@ -177,7 +179,7 @@ SELECT plan FROM (
     AS t(explain_output)
 ) WHERE plan LIKE 'WHERE %';
 ----
-WHERE (o.country = 'US')
+WHERE ((o.country) = 'US')
 
 # A filter whose expression is a COMPOUND keeps its grouping when composed.
 # `us_or_eu` is an OR; AND binds tighter, so a bare textual splice would yield
@@ -199,6 +201,8 @@ CREATE SEMANTIC VIEW nf_compound AS
   METRICS (o.revenue AS sum(o.amount));
 
 # (US OR EU) AND amount > 100 keeps order 1 (US, 200) and order 3 (EU, 300).
+# `o.country` in `us_or_eu` is the dimension `country` (TECH-DEBT #116),
+# inlined in parentheses.
 # The bare-splice bug would have returned US 250.00 as well, by binding the AND
 # to the OR's right operand only.
 query TT rowsort
@@ -214,7 +218,7 @@ SELECT plan FROM (
     AS t(explain_output)
 ) WHERE plan LIKE 'WHERE %';
 ----
-WHERE (o.country = 'US' OR o.country = 'EU') AND (o.amount > 100)
+WHERE ((o.country) = 'US' OR (o.country) = 'EU') AND (o.amount > 100)
 
 # NOT over a compound member negates the whole expression, not just its first
 # operand: neither US nor EU, so only rows outside both survive — none here.
