@@ -2,11 +2,11 @@ name: DuckDB Version Monitor
 on:
   schedule:
     # Daily: a quiet day costs a few API calls per job. When a newer release already
-    # has an open bump PR, the job stops before the build (see the detect step), so a
-    # daily run never force-pushes over fixes pushed onto that PR by hand. An open
-    # breakage PR does not stop the build: the run checks whether `main` now builds
-    # against the release, opens a bump PR if it does, and leaves the breakage branch
-    # alone either way.
+    # has a bump PR, open or closed unmerged, the job stops before the build (see the
+    # detect step), so a daily run never force-pushes over fixes pushed onto that PR
+    # by hand, and closing it skips the release. A breakage PR does not stop the
+    # build: the run checks whether `main` now builds against the release, opens a
+    # bump PR if it does, and leaves the breakage branch alone either way.
     - cron: '0 9 * * *'  # Daily, 09:00 UTC
   workflow_dispatch:       # Allow manual trigger for testing
 
@@ -48,23 +48,37 @@ jobs:
           PY
           )
           echo "Latest DuckDB: $LATEST (current pin: $CURRENT, newer: $IS_NEW)"
-          # An open bump PR for this release stops the run: rebuilding would
+          # A bump PR for this release stops the run. Open: rebuilding would
           # force-push its branch and throw away fix commits pushed onto it by hand.
-          # An open breakage PR does not stop it (main may have been fixed since);
-          # its number goes to the PR steps, which then leave that branch alone.
+          # Closed without merging: a person decided to skip this release.
+          # A breakage PR, open or closed, does not stop it (main may have been
+          # fixed since); its number goes to the PR steps, which then leave that
+          # branch alone and never open a second breakage PR for the release.
           SKIP_REASON=""
           BREAKAGE_PR=""
+          BREAKAGE_STATE=""
           if [ "$IS_NEW" = true ]; then
-            pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "chore/duckdb-bump-$LATEST" --state open --json number --jq '.[0].number // empty')
-            if [ -n "$pr" ]; then
+            # Newest PR first; state is OPEN, CLOSED or MERGED.
+            # (Captured first, so a gh failure fails the step; a here-string of an
+            # empty result still reads cleanly under bash -e.)
+            info=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "chore/duckdb-bump-$LATEST" --state all \
+              --json number,state --jq '.[0] // empty | "\(.number) \(.state)"')
+            read -r pr state <<<"$info"
+            if [ "$state" = OPEN ]; then
               SKIP_REASON="bump PR #$pr is already open for $LATEST"
               IS_NEW=false
+            elif [ "$state" = CLOSED ]; then
+              SKIP_REASON="bump PR #$pr for $LATEST was closed without merging"
+              IS_NEW=false
             fi
-            BREAKAGE_PR=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "fix/duckdb-breakage-$LATEST" --state open --json number --jq '.[0].number // empty')
+            info=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "fix/duckdb-breakage-$LATEST" --state all \
+              --json number,state --jq '.[0] // empty | "\(.number) \(.state | ascii_downcase)"')
+            read -r BREAKAGE_PR BREAKAGE_STATE <<<"$info"
           fi
           echo "is_new=$IS_NEW" >> $GITHUB_OUTPUT
           echo "skip_reason=$SKIP_REASON" >> $GITHUB_OUTPUT
           echo "breakage_pr=$BREAKAGE_PR" >> $GITHUB_OUTPUT
+          echo "breakage_state=$BREAKAGE_STATE" >> $GITHUB_OUTPUT
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -164,7 +178,7 @@ jobs:
           BRANCH="chore/duckdb-bump-${VER}"
           BREAKAGE_PR="${{ steps.latest.outputs.breakage_pr }}"
           SUPERSEDES=""
-          if [ -n "$BREAKAGE_PR" ]; then
+          if [ "${{ steps.latest.outputs.breakage_state }}" = open ]; then
             SUPERSEDES="This supersedes breakage PR #$BREAKAGE_PR, which can be closed once this merges."
           fi
           DUCKLAKE="${{ steps.ducklake_test.outcome == 'success' && '✓ passed' || '✗ failed (see run log)' }}"
@@ -196,8 +210,9 @@ jobs:
         if: steps.latest.outputs.is_new == 'true' && steps.build.outcome == 'failure' && steps.latest.outputs.breakage_pr != ''
         env:
           BREAKAGE_PR: ${{ steps.latest.outputs.breakage_pr }}
+          BREAKAGE_STATE: ${{ steps.latest.outputs.breakage_state }}
         run: |
-          echo "Build still fails. Breakage PR #$BREAKAGE_PR is open, so its branch is left as it is."
+          echo "Build still fails. Breakage PR #$BREAKAGE_PR is $BREAKAGE_STATE, so its branch is left as it is."
 
       - name: Open breakage PR (build failed)
         if: steps.latest.outputs.is_new == 'true' && steps.build.outcome == 'failure' && steps.latest.outputs.breakage_pr == ''
@@ -265,20 +280,32 @@ jobs:
             IS_NEW=true
           fi
           echo "Latest DuckDB LTS: $LATEST_LTS (current pin: $CURRENT)"
-          # Open bump / breakage PRs for this release: see the latest job.
+          # Bump / breakage PRs for this release: see the latest job.
           SKIP_REASON=""
           BREAKAGE_PR=""
+          BREAKAGE_STATE=""
           if [ "$IS_NEW" = true ]; then
-            pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "chore/duckdb-lts-bump-$LATEST_LTS" --state open --json number --jq '.[0].number // empty')
-            if [ -n "$pr" ]; then
+            # Newest PR first; state is OPEN, CLOSED or MERGED.
+            # (Captured first, so a gh failure fails the step; a here-string of an
+            # empty result still reads cleanly under bash -e.)
+            info=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "chore/duckdb-lts-bump-$LATEST_LTS" --state all \
+              --json number,state --jq '.[0] // empty | "\(.number) \(.state)"')
+            read -r pr state <<<"$info"
+            if [ "$state" = OPEN ]; then
               SKIP_REASON="bump PR #$pr is already open for $LATEST_LTS"
               IS_NEW=false
+            elif [ "$state" = CLOSED ]; then
+              SKIP_REASON="bump PR #$pr for $LATEST_LTS was closed without merging"
+              IS_NEW=false
             fi
-            BREAKAGE_PR=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "fix/duckdb-lts-breakage-$LATEST_LTS" --state open --json number --jq '.[0].number // empty')
+            info=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "fix/duckdb-lts-breakage-$LATEST_LTS" --state all \
+              --json number,state --jq '.[0] // empty | "\(.number) \(.state | ascii_downcase)"')
+            read -r BREAKAGE_PR BREAKAGE_STATE <<<"$info"
           fi
           echo "is_new=$IS_NEW" >> $GITHUB_OUTPUT
           echo "skip_reason=$SKIP_REASON" >> $GITHUB_OUTPUT
           echo "breakage_pr=$BREAKAGE_PR" >> $GITHUB_OUTPUT
+          echo "breakage_state=$BREAKAGE_STATE" >> $GITHUB_OUTPUT
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -381,7 +408,7 @@ jobs:
           BRANCH="chore/duckdb-lts-bump-${VER}"
           BREAKAGE_PR="${{ steps.lts.outputs.breakage_pr }}"
           SUPERSEDES=""
-          if [ -n "$BREAKAGE_PR" ]; then
+          if [ "${{ steps.lts.outputs.breakage_state }}" = open ]; then
             SUPERSEDES="This supersedes breakage PR #$BREAKAGE_PR, which can be closed once this merges."
           fi
           DUCKLAKE="${{ steps.ducklake_test.outcome == 'success' && '✓ passed' || '✗ failed (see run log)' }}"
@@ -413,8 +440,9 @@ jobs:
         if: steps.lts.outputs.is_new == 'true' && steps.build.outcome == 'failure' && steps.lts.outputs.breakage_pr != ''
         env:
           BREAKAGE_PR: ${{ steps.lts.outputs.breakage_pr }}
+          BREAKAGE_STATE: ${{ steps.lts.outputs.breakage_state }}
         run: |
-          echo "Build still fails. Breakage PR #$BREAKAGE_PR is open, so its branch is left as it is."
+          echo "Build still fails. Breakage PR #$BREAKAGE_PR is $BREAKAGE_STATE, so its branch is left as it is."
 
       - name: Open LTS breakage PR (build failed)
         if: steps.lts.outputs.is_new == 'true' && steps.build.outcome == 'failure' && steps.lts.outputs.breakage_pr == ''
