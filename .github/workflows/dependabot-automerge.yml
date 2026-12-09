@@ -7,13 +7,16 @@ name: Dependabot auto-merge
 # of the PR workflows below finishes, and merges only when every workflow run
 # and check run on the PR's head commit has completed without failing. Until
 # then it exits quietly and the next workflow to finish re-runs it.
+# Commit statuses (the older status API) must not be pending or failed
+# either. A status finishing doesn't re-run this, so a PR held by a pending
+# status waits for the next Dependabot update or a person.
 #
 # Keep `workflows:` in sync with every workflow that runs on a PR (pull_request,
 # or push to a non-default branch). A workflow missing from the list is still
 # waited for, but finishing last it would not re-run this, leaving the PR open.
 #
 # To stop a PR merging, mark it draft or push a commit of your own to it: only
-# PRs whose commits are all Dependabot's are merged.
+# PRs whose commits were all made and signed by Dependabot are merged.
 #
 # Merges are made as the GitHub App in the BOT_APP_ID / BOT_APP_PRIVATE_KEY
 # secrets (contents, pull-requests and workflows write; actions and checks
@@ -83,8 +86,13 @@ jobs:
           fi
           echo "PR #$pr"
 
+          # A commit counts as Dependabot's only if GitHub made and signed it:
+          # author dependabot[bot], committer web-flow, signature verified. The
+          # author login alone comes from the commit's email, which anyone can set.
           others=$(gh api --paginate "repos/$REPO/pulls/$pr/commits" \
-            --jq '.[] | select(.author.login != "dependabot[bot]") | .sha')
+            --jq '.[] | select(.author.login != "dependabot[bot]"
+                  or .committer.login != "web-flow"
+                  or (.commit.verification.verified | not)) | .sha')
           if [ -n "$others" ]; then
             echo "PR #$pr has commits not made by Dependabot; leaving it for a person."
             exit 0
@@ -116,7 +124,7 @@ jobs:
           fi
 
           # Commit statuses, the older API some services still report through.
-          statuses=$(GH_TOKEN=$READ_TOKEN gh api "repos/$REPO/commits/$SHA/status" \
+          statuses=$(GH_TOKEN=$READ_TOKEN gh api "repos/$REPO/commits/$SHA/status?per_page=100" \
             --jq '.statuses[] | "\(.state) \(.context)"')
           printf 'Commit statuses:\n%s\n' "$statuses"
           if grep -q '^pending ' <<<"$statuses"; then
