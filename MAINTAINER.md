@@ -694,7 +694,7 @@ them and the `zip` entry in `[bans] deny`. Likewise, if the new `duckdb` crate's
 longer pulls in `chrono`, delete the chrono ignore and ban. Close TECH-DEBT #104 once both
 are gone.
 
-The `DuckDBVersionMonitor` workflow automates the engine bump: it checks weekly for a DuckDB release newer than `.duckdb-version`, updates the engine pins and their derived locations (steps 1–3, minus a new release line's extension-ci-tools move), then opens a PR. If the build passes, the PR bumps the version. If it fails, the PR tags `@copilot` to attempt an automated fix.
+The `DuckDBVersionMonitor` workflow automates the engine bump: it checks daily for a DuckDB release newer than `.duckdb-version`, updates the engine pins and their derived locations (steps 1–3, minus a new release line's extension-ci-tools move), then opens a PR. If the build passes, the PR bumps the version. If it fails, the PR tags `@copilot` to attempt an automated fix. While a bump or breakage PR for that release is open, later runs skip it, so they never rebuild or force-push over fix commits pushed onto the PR.
 
 ### Version Monitor PAT
 
@@ -768,8 +768,8 @@ Both branches get the same CI. `BuildAll` runs on **push to the branch tip** (`m
 `v1.4-lts`); `BuildQuick` runs on **pull requests only** — it has no `push` trigger, so a
 branch pushed with no open PR gets no extension build. `CodeQuality` and
 `IntegrationChecks` run on both pull requests and pushes to the branch tip. The DuckDB
-Version Monitor checks for new releases of both the latest and LTS version lines (weekly,
-Monday 09:00 UTC).
+Version Monitor checks for new releases of both the latest and LTS version lines (daily,
+09:00 UTC).
 
 See [CI Workflows](#ci-workflows) for the per-workflow trigger table and for which
 platforms actually execute sqllogictest.
@@ -1230,7 +1230,7 @@ Do **not** set a directory-level nightly override (`rustup override set nightly`
 | **DocsCheck** | Pull requests | Sphinx docs build with `-W` (warnings as errors). Deliberately **not** path-filtered, so documentation/text-only changes are still validated when the heavier workflows skip. No `push` trigger (runs on PRs + manual dispatch) — `main` gets the build+deploy from Docs. |
 | **Docs** | Push to `main` | Same `-W` Sphinx build, then deploys the site to GitHub Pages. |
 | **Fuzz** | Push touching `src/**`, `fuzz/**`, or the Cargo manifests | Runs all nine fuzz targets for 10 minutes each. Detects crashes via artifact files (not exit codes), uploads them, opens a `bug`/`fuzzing` issue, and fails the job on any crash. A `changes` guard job re-checks the push's **net** diff and skips the matrix when the trigger fired only because of the push-range quirk below. |
-| **DuckDBVersionMonitor** | Weekly (Monday 09:00 UTC) + manual | Queries the DuckDB GitHub API for the latest / LTS release. If newer than the pin (a release counts as newer than a pre-release of the same version), updates the engine pin and its derived locations (never the C API pin), builds, and tests, then opens a version-bump PR on success or a breakage PR (tagging `@copilot`) on failure. |
+| **DuckDBVersionMonitor** | Daily (09:00 UTC) + manual | Queries the DuckDB GitHub API for the latest / LTS release. If newer than the pin (a release counts as newer than a pre-release of the same version), updates the engine pin and its derived locations (never the C API pin), builds, and tests, then opens a version-bump PR on success or a breakage PR (tagging `@copilot`) on failure. Skips a release that already has an open bump or breakage PR. |
 | **PublishExtension** | Manual (`workflow_dispatch`), or called by PatchRelease | Release automation for the Community Extension registry. Inputs: `version`, `dry_run`, and `registry_pr_only` (open the registry PR for the release already tagged on `main`); a call also passes `branch` (default `main`) to release from a `release/vX.Y.x` branch. A preflight checks that the app token can push to the fork before anything is tagged. |
 | **PatchRelease** | Push to `main` that changes `.duckdb-version` + manual | Cuts a patch of the last release carrying only the DuckDB bump (see [Patch Releases for a New DuckDB](#patch-releases-for-a-new-duckdb)): cherry-picks it onto `release/vX.Y.x`, builds and runs sqllogictest, publishes through PublishExtension, and records the patch on `main`. Skips when the last release already has the pin; opens an issue when the bump doesn't apply or the build fails. A manual run defaults to `dry_run`. |
 | **RegistryWatch** | Daily (06:30 UTC) + manual | Checks the community registry serves `semantic_views` for the latest DuckDB release on every platform `description.yml` doesn't exclude. A build still missing 3 days after the release opens (or updates) a `registry-watch` issue for that DuckDB version; the issue is closed when every platform is served. |

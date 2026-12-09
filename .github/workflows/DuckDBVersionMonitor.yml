@@ -1,7 +1,10 @@
 name: DuckDB Version Monitor
 on:
   schedule:
-    - cron: '0 9 * * 1'  # Weekly, Monday 09:00 UTC
+    # Daily: a quiet day costs one API call per job. When a newer release already has
+    # an open bump or breakage PR, both jobs stop before the build (see "Skip if a PR
+    # is already open" below), so a daily run never rebuilds or force-pushes over it.
+    - cron: '0 9 * * *'  # Daily, 09:00 UTC
   workflow_dispatch:       # Allow manual trigger for testing
 
 permissions:
@@ -41,8 +44,19 @@ jobs:
           print("true" if key(latest) > key(current) else "false")
           PY
           )
-          echo "is_new=$IS_NEW" >> $GITHUB_OUTPUT
           echo "Latest DuckDB: $LATEST (current pin: $CURRENT, newer: $IS_NEW)"
+          # Skip if a PR is already open for this release. Rebuilding would force-push
+          # its branch and throw away any fix commits pushed onto it by hand.
+          if [ "$IS_NEW" = true ]; then
+            for b in "chore/duckdb-bump-$LATEST" "fix/duckdb-breakage-$LATEST"; do
+              pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$b" --state open --json number --jq '.[0].number // empty')
+              if [ -n "$pr" ]; then
+                echo "PR #$pr is already open for $LATEST; leaving it alone."
+                IS_NEW=false
+              fi
+            done
+          fi
+          echo "is_new=$IS_NEW" >> $GITHUB_OUTPUT
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -216,12 +230,22 @@ jobs:
           CURRENT=$(cat .duckdb-version)
           echo "latest=$LATEST_LTS" >> $GITHUB_OUTPUT
           echo "current=$CURRENT" >> $GITHUB_OUTPUT
+          IS_NEW=false
           if [ "$LATEST_LTS" != "$CURRENT" ]; then
-            echo "is_new=true" >> $GITHUB_OUTPUT
-          else
-            echo "is_new=false" >> $GITHUB_OUTPUT
+            IS_NEW=true
           fi
           echo "Latest DuckDB LTS: $LATEST_LTS (current pin: $CURRENT)"
+          # Skip if a PR is already open for this release (see the latest job).
+          if [ "$IS_NEW" = true ]; then
+            for b in "chore/duckdb-lts-bump-$LATEST_LTS" "fix/duckdb-lts-breakage-$LATEST_LTS"; do
+              pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$b" --state open --json number --jq '.[0].number // empty')
+              if [ -n "$pr" ]; then
+                echo "PR #$pr is already open for $LATEST_LTS; leaving it alone."
+                IS_NEW=false
+              fi
+            done
+          fi
+          echo "is_new=$IS_NEW" >> $GITHUB_OUTPUT
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
