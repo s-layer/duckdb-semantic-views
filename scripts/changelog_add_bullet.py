@@ -7,7 +7,7 @@ the ``[Unreleased]`` section (the convention documented in CLAUDE.md).
 
 Behaviour:
 - Idempotent: if the bullet text already appears anywhere in the Unreleased
-  block, nothing is written (safe across the monitor's weekly force-push reruns).
+  block, nothing is written (safe across the monitor's reruns on the same branch).
 - Replaces the ``_No unreleased changes yet._`` placeholder when present.
 - Creates the ``### <category>`` subheading in canonical Keep-a-Changelog order
   if it does not exist yet, otherwise appends to the existing one.
