@@ -1,4 +1,5 @@
-"""Custom Pygments lexer for DuckDB SQL with dollar-quoting support.
+"""
+Custom Pygments lexer for DuckDB SQL with dollar-quoting support.
 
 Extends the standard SQL lexer to handle dollar-quoted string literals
 (``$$...$$`` and ``$tag$...$tag$``), which DuckDB uses for inline YAML

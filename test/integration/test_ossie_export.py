@@ -123,8 +123,13 @@ CREATE SEMANTIC VIEW ox_using
 """,
     "ox_asof": """
 CREATE SEMANTIC VIEW ox_asof
-  TABLES (o AS ox_orders PRIMARY KEY (order_id), a AS ox_addresses PRIMARY KEY (cust_id, start_date))
-  RELATIONSHIPS (order_address AS o (customer_id, order_date) REFERENCES a (cust_id, ASOF start_date))
+  TABLES (
+    o AS ox_orders PRIMARY KEY (order_id),
+    a AS ox_addresses PRIMARY KEY (cust_id, start_date)
+  )
+  RELATIONSHIPS (
+    order_address AS o (customer_id, order_date) REFERENCES a (cust_id, ASOF start_date)
+  )
   DIMENSIONS (o.oid AS order_id, a.city AS city)
   METRICS (o.total AS SUM(amount))
 """,
@@ -145,7 +150,8 @@ CREATE SEMANTIC VIEW ox_window
   DIMENSIONS (o.order_date AS order_date, o.region AS region)
   METRICS (
     o.revenue AS SUM(amount),
-    o.running_revenue AS SUM(revenue) OVER (PARTITION BY EXCLUDING o.order_date ORDER BY o.order_date)
+    o.running_revenue AS SUM(revenue)
+      OVER (PARTITION BY EXCLUDING o.order_date ORDER BY o.order_date)
   )
 """,
     "ox_lod": """
@@ -249,28 +255,53 @@ def main():
         m = docs["ox_basic", version]
         check(f"basic {version} instructions", m.get("ai_context"), "Answer in USD")
         o = find(m["datasets"], "o")
-        check(f"basic {version} table synonyms", o.get("ai_context"), {"synonyms": ["sales orders"]})
+        check(
+            f"basic {version} table synonyms", o.get("ai_context"), {"synonyms": ["sales orders"]}
+        )
         region = find(o["fields"], "region")
-        check(f"basic {version} member tag", ext(region, version).get("tags"),
-              [{"name": {"tag": "S_LAYER_KIND"}, "value": "category"}])
-        check(f"basic {version} sample values", ext(region, version).get("sample_values"),
-              ["North", "South"])
+        check(
+            f"basic {version} member tag",
+            ext(region, version).get("tags"),
+            [{"name": {"tag": "S_LAYER_KIND"}, "value": "category"}],
+        )
+        check(
+            f"basic {version} sample values",
+            ext(region, version).get("sample_values"),
+            ["North", "South"],
+        )
         check(f"basic {version} filter label", find(o["fields"], "is_paid").get("label"), "filter")
-        check(f"basic {version} private fact",
-              ext(find(o["fields"], "secret_fact"), version).get("access"), "Private")
-        check(f"basic {version} fact has no dimension",
-              "dimension" in find(o["fields"], "amount_fact"), False)
+        check(
+            f"basic {version} private fact",
+            ext(find(o["fields"], "secret_fact"), version).get("access"),
+            "Private",
+        )
+        check(
+            f"basic {version} fact has no dimension",
+            "dimension" in find(o["fields"], "amount_fact"),
+            False,
+        )
         avg = find(m.get("metrics"), "avg_order")
-        check(f"basic {version} derived metric at model level",
-              "source_table" in ext(avg, version), False)
+        check(
+            f"basic {version} derived metric at model level",
+            "source_table" in ext(avg, version),
+            False,
+        )
         revenue = find(all_metrics(m), "revenue")
-        check(f"basic {version} metric synonyms", revenue.get("ai_context"), {"synonyms": ["sales"]})
-        check(f"basic {version} metric table",
-              ext(revenue, version).get("source_table"), "o" if version == "0.1.1" else None)
+        check(
+            f"basic {version} metric synonyms", revenue.get("ai_context"), {"synonyms": ["sales"]}
+        )
+        check(
+            f"basic {version} metric table",
+            ext(revenue, version).get("source_table"),
+            "o" if version == "0.1.1" else None,
+        )
 
         semi = find(all_metrics(docs["ox_semi", version]), "total_balance")
-        check(f"semi {version} non_additive_by", ext(semi, version).get("non_additive_by"),
-              [{"dimension": "b.snap_date", "order": "Desc", "nulls": "First"}])
+        check(
+            f"semi {version} non_additive_by",
+            ext(semi, version).get("non_additive_by"),
+            [{"dimension": "b.snap_date", "order": "Desc", "nulls": "First"}],
+        )
 
         dep = find(all_metrics(docs["ox_using", version]), "departures")
         check(f"using {version}", ext(dep, version).get("using_relationships"), ["flight_dep"])
@@ -282,23 +313,37 @@ def main():
         rng = docs["ox_range", version]
         rel = find(rng["relationships"], "event_period")
         check(f"range {version} end", ext(rel, version).get("range_end"), "end_ts")
-        check(f"range {version} distinct range",
-              ext(find(rng["datasets"], "p"), version).get("distinct_ranges"),
-              [{"name": "period_range", "start": "start_ts", "end": "end_ts"}])
+        check(
+            f"range {version} distinct range",
+            ext(find(rng["datasets"], "p"), version).get("distinct_ranges"),
+            [{"name": "period_range", "start": "start_ts", "end": "end_ts"}],
+        )
 
         run = find(all_metrics(docs["ox_window", version]), "running_revenue")
         spec = ext(run, version).get("window_spec") or {}
-        check(f"window {version} spec", (spec.get("window_function"), spec.get("excluding_dims")),
-              ("SUM", ["o.order_date"]))
+        check(
+            f"window {version} spec",
+            (spec.get("window_function"), spec.get("excluding_dims")),
+            ("SUM", ["o.order_date"]),
+        )
 
         lod = docs["ox_lod", version]
         facts = ext(lod, version).get("facts", [])
-        check(f"lod {version} fact in model extension",
-              [f["name"] for f in facts], ["orders_per_customer"])
+        check(
+            f"lod {version} fact in model extension",
+            [f["name"] for f in facts],
+            ["orders_per_customer"],
+        )
         rels = lod["relationships"]
-        check(f"lod {version} generated relationship name",
-              (len(rels), rels[0]["name"].startswith("SYS_RELATIONSHIP_"),
-               ext(rels[0], version).get("generated_name")), (1, True, True))
+        check(
+            f"lod {version} generated relationship name",
+            (
+                len(rels),
+                rels[0]["name"].startswith("SYS_RELATIONSHIP_"),
+                ext(rels[0], version).get("generated_name"),
+            ),
+            (1, True, True),
+        )
 
         rel = find(docs["ox_m2m", version]["relationships"], "orders_to_promotions")
         check(f"m2m {version} cardinality", ext(rel, version).get("cardinality"), "ManyToMany")
@@ -325,14 +370,22 @@ def main():
     check("0.3.0 version", yaml.safe_load(dev)["version"], "0.3.0.dev0")
     for bad in ("0.2.0", "", "latest"):
         try:
-            conn.execute("SELECT read_ossie_yaml_from_semantic_view('ox_basic', ?)", [bad]).fetchone()
+            conn.execute(
+                "SELECT read_ossie_yaml_from_semantic_view('ox_basic', ?)", [bad]
+            ).fetchone()
             check(f"version {bad!r} refused", "no error", "error")
         except Exception as e:  # noqa: BLE001 - any refusal, message checked
             check(f"version {bad!r} refused", "unsupported Ossie version" in str(e), True)
-    check("NULL version", conn.execute(
-        "SELECT read_ossie_yaml_from_semantic_view('ox_basic', NULL)").fetchone()[0], None)
-    check("NULL name", conn.execute(
-        "SELECT read_ossie_yaml_from_semantic_view(NULL)").fetchone()[0], None)
+    check(
+        "NULL version",
+        conn.execute("SELECT read_ossie_yaml_from_semantic_view('ox_basic', NULL)").fetchone()[0],
+        None,
+    )
+    check(
+        "NULL name",
+        conn.execute("SELECT read_ossie_yaml_from_semantic_view(NULL)").fetchone()[0],
+        None,
+    )
 
 
 if __name__ == "__main__":

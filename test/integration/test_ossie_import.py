@@ -64,9 +64,7 @@ def main():
                     )
                     path = Path(tmp) / f"{copy}.yaml"
                     path.write_text(text)
-                    conn.execute(
-                        f"CREATE SEMANTIC VIEW {copy} FROM OSSIE YAML FILE '{path}'"
-                    )
+                    conn.execute(f"CREATE SEMANTIC VIEW {copy} FROM OSSIE YAML FILE '{path}'")
                     print(f"  PASS  {label}: imports")
                     check(
                         f"{label}: same definition",

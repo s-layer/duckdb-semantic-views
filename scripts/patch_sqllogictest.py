@@ -49,9 +49,11 @@ def main() -> None:
             "                self.runner.skip_reload = True\n"
             "                return RequireResult.PRESENT\n"
             "            if param == 'notwindows':\n"
-            "                return RequireResult.PRESENT if sys.platform != 'win32' else RequireResult.MISSING\n"
+            "                return RequireResult.PRESENT if sys.platform != 'win32'"
+            " else RequireResult.MISSING\n"
             "            if param == 'windows':\n"
-            "                return RequireResult.PRESENT if sys.platform == 'win32' else RequireResult.MISSING\n"
+            "                return RequireResult.PRESENT if sys.platform == 'win32'"
+            " else RequireResult.MISSING\n"
             "            return RequireResult.MISSING\n"
         )
 
@@ -75,11 +77,10 @@ def main() -> None:
     # query result.
 
     if "StatementType.EXTENSION" not in content:
-        SEARCH_2 = (
-            "                return len(statement.expected_result_type) == 1\n"
-        )
+        SEARCH_2 = "                return len(statement.expected_result_type) == 1\n"
         REPLACE_2 = (
-            "                if hasattr(duckdb, 'StatementType') and hasattr(duckdb.StatementType, 'EXTENSION'):\n"
+            "                if hasattr(duckdb, 'StatementType')"
+            " and hasattr(duckdb.StatementType, 'EXTENSION'):\n"
             "                    if statement.type == duckdb.StatementType.EXTENSION:\n"
             "                        return True\n"
             "                return len(statement.expected_result_type) == 1\n"

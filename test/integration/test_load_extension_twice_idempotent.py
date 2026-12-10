@@ -100,9 +100,7 @@ def _connect(tmp):
     return conn
 
 
-CREATE_VIEW = (
-    "CREATE SEMANTIC VIEW {name} AS TABLES (t1 AS t1) METRICS (t1.cnt AS count(*))"
-)
+CREATE_VIEW = "CREATE SEMANTIC VIEW {name} AS TABLES (t1 AS t1) METRICS (t1.cnt AS count(*))"
 
 
 def test_connection_opened_after_load():

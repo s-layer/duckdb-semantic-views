@@ -71,7 +71,8 @@ def run_test(name, test_fn) -> bool:
 
 
 def test_attached_companion_untouched() -> None:
-    """In-memory primary + file-backed ATTACH: the attached companion is left
+    """
+    In-memory primary + file-backed ATTACH: the attached companion is left
     in place and NOT migrated into the ephemeral in-memory primary catalog."""
     import duckdb
 
@@ -99,9 +100,7 @@ def test_attached_companion_untouched() -> None:
             "FF-3 regression: the ATTACHed DB's companion file was deleted by "
             "the primary's migration"
         )
-        rows = conn.execute(
-            "SELECT count(*) FROM memory.semantic_layer._definitions"
-        ).fetchone()[0]
+        rows = conn.execute("SELECT count(*) FROM memory.semantic_layer._definitions").fetchone()[0]
         assert rows == 0, (
             f"FF-3 regression: attached companion was migrated into the in-memory "
             f"primary ({rows} rows)"
@@ -112,7 +111,8 @@ def test_attached_companion_untouched() -> None:
 
 
 def test_primary_companion_still_migrates() -> None:
-    """A file-backed PRIMARY database's own companion is still migrated then
+    """
+    A file-backed PRIMARY database's own companion is still migrated then
     deleted — the legitimate v0.1.0 migration must keep working."""
     import duckdb
 
@@ -135,10 +135,7 @@ def test_primary_companion_still_migrates() -> None:
             "the PRIMARY database's own companion should be migrated then deleted"
         )
         names = [
-            r[0]
-            for r in conn.execute(
-                "SELECT name FROM semantic_layer._definitions"
-            ).fetchall()
+            r[0] for r in conn.execute("SELECT name FROM semantic_layer._definitions").fetchall()
         ]
         assert names == ["legacy_view"], f"expected migrated legacy_view, got {names}"
     finally:

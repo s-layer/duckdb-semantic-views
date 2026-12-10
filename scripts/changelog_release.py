@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Roll the ``## [Unreleased]`` section into a tagged version section.
+"""
+Roll the ``## [Unreleased]`` section into a tagged version section.
 
 Used by the publish workflow at release time. Moves everything currently under
 ``## [Unreleased]`` into a new ``## [<version>] - <date>`` section, resets
@@ -32,9 +33,7 @@ def main():
 
     lines = open(CHANGELOG, encoding="utf-8").read().split("\n")
 
-    start = next(
-        (i for i, l in enumerate(lines) if l.strip() == "## [Unreleased]"), None
-    )
+    start = next((i for i, ln in enumerate(lines) if ln.strip() == "## [Unreleased]"), None)
     if start is None:
         sys.exit("could not find '## [Unreleased]' heading")
     end = next(
@@ -42,8 +41,8 @@ def main():
         len(lines),
     )
 
-    body = [l for l in lines[start + 1 : end] if l.strip()]
-    if not body or all(l.strip() == PLACEHOLDER for l in body):
+    body = [ln for ln in lines[start + 1 : end] if ln.strip()]
+    if not body or all(ln.strip() == PLACEHOLDER for ln in body):
         sys.exit("refusing to release: [Unreleased] has no content")
 
     # Trim leading/trailing blanks from the moved body.
@@ -66,9 +65,7 @@ def main():
     lines = lines[:start] + new_unreleased + lines[end:]
 
     # Update the link-reference block.
-    ur_idx = next(
-        (i for i, l in enumerate(lines) if l.startswith("[Unreleased]:")), None
-    )
+    ur_idx = next((i for i, ln in enumerate(lines) if ln.startswith("[Unreleased]:")), None)
     if ur_idx is None:
         sys.exit("could not find '[Unreleased]:' link reference")
     m = re.match(r"(\[Unreleased\]:\s*)(\S+?)/compare/\S+\.\.\.HEAD\s*$", lines[ur_idx])

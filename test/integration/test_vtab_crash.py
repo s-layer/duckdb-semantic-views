@@ -51,6 +51,7 @@ from test_ducklake_helpers import get_ext_dir, get_extension_path
 # Timeout handling
 # ---------------------------------------------------------------------------
 
+
 class TimeoutError(Exception):
     pass
 
@@ -91,10 +92,10 @@ def make_connection(db_path=":memory:"):
 
 def run_test(name, crash_vector, test_fn):
     """Run a single test with timeout and exception handling."""
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print(f"TEST: {name}")
     print(f"TARGET: {crash_vector}")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
 
     if HAS_ALARM:
         signal.alarm(30)  # 30 second timeout
@@ -103,15 +104,15 @@ def run_test(name, crash_vector, test_fn):
         test_fn()
         if HAS_ALARM:
             signal.alarm(0)
-        print(f"  RESULT: PASS")
+        print("  RESULT: PASS")
         return True
     except TimeoutError:
-        print(f"  RESULT: TIMEOUT (possible deadlock)")
+        print("  RESULT: TIMEOUT (possible deadlock)")
         return False
     except SystemError as e:
         if HAS_ALARM:
             signal.alarm(0)
-        print(f"  RESULT: CRASH (SystemError)")
+        print("  RESULT: CRASH (SystemError)")
         print(f"  ERROR: {e}")
         traceback.print_exc()
         return False
@@ -120,11 +121,20 @@ def run_test(name, crash_vector, test_fn):
             signal.alarm(0)
         error_str = str(e).lower()
         # Detect crash-like errors from DuckDB
-        if any(w in error_str for w in ["segfault", "abort", "signal", "assertion",
-                                         "vector::reference", "type mismatch"]):
-            print(f"  RESULT: CRASH")
+        if any(
+            w in error_str
+            for w in [
+                "segfault",
+                "abort",
+                "signal",
+                "assertion",
+                "vector::reference",
+                "type mismatch",
+            ]
+        ):
+            print("  RESULT: CRASH")
         else:
-            print(f"  RESULT: FAIL")
+            print("  RESULT: FAIL")
         print(f"  ERROR: {e}")
         traceback.print_exc()
         return False
@@ -133,6 +143,7 @@ def run_test(name, crash_vector, test_fn):
 # ---------------------------------------------------------------------------
 # CV-1: Type mismatch in duckdb_vector_reference_vector
 # ---------------------------------------------------------------------------
+
 
 def test_cv1_basic_types():
     """CV-1: Basic types (VARCHAR, INTEGER, BIGINT) -- should work."""
@@ -162,7 +173,8 @@ def test_cv1_basic_types():
 
 
 def test_cv1_decimal_sum():
-    """CV-1: DECIMAL(10,2) column with sum() metric -- most likely crash trigger.
+    """
+    CV-1: DECIMAL(10,2) column with sum() metric -- most likely crash trigger.
 
     sum() on DECIMAL may produce HUGEINT at plan time but BIGINT at runtime,
     causing type mismatch in duckdb_vector_reference_vector.
@@ -226,7 +238,8 @@ def test_cv1_date_trunc():
 
 
 def test_cv1_mixed_aggregates():
-    """CV-1: Multiple aggregate types in one query -- exercises multiple type paths.
+    """
+    CV-1: Multiple aggregate types in one query -- exercises multiple type paths.
 
     Uses count(*), sum(integer), avg(decimal), min(date) simultaneously.
     """
@@ -274,7 +287,8 @@ def test_cv1_mixed_aggregates():
 
 
 def test_cv1_many_types():
-    """CV-1: Wide table with many column types -- exercises type dispatch breadth.
+    """
+    CV-1: Wide table with many column types -- exercises type dispatch breadth.
 
     Creates a table with BOOLEAN, TINYINT, SMALLINT, INTEGER, BIGINT, FLOAT,
     DOUBLE, DECIMAL(18,4), VARCHAR, DATE, TIMESTAMP columns and queries
@@ -299,9 +313,12 @@ def test_cv1_many_types():
         """)
         con.execute("""
             INSERT INTO t5 VALUES
-                (true, 1, 100, 1000, 10000, 1.5, 2.5, 100.1234, 'a', '2024-01-01', '2024-01-01 10:00:00'),
-                (false, 2, 200, 2000, 20000, 3.5, 4.5, 200.5678, 'b', '2024-02-01', '2024-02-01 12:00:00'),
-                (true, 3, 300, 3000, 30000, 5.5, 6.5, 300.9999, 'a', '2024-03-01', '2024-03-01 14:00:00')
+                (true, 1, 100, 1000, 10000, 1.5, 2.5, 100.1234,
+                 'a', '2024-01-01', '2024-01-01 10:00:00'),
+                (false, 2, 200, 2000, 20000, 3.5, 4.5, 200.5678,
+                 'b', '2024-02-01', '2024-02-01 12:00:00'),
+                (true, 3, 300, 3000, 30000, 5.5, 6.5, 300.9999,
+                 'a', '2024-03-01', '2024-03-01 14:00:00')
         """)
 
         con.execute("""
@@ -338,6 +355,7 @@ def test_cv1_many_types():
 # CV-2: Connection lifetime / use-after-free
 # ---------------------------------------------------------------------------
 
+
 def test_cv2_explicit_close():
     """CV-2: Explicit connection close after query -- tests cleanup ordering."""
     con = make_connection()
@@ -369,7 +387,6 @@ def test_cv2_explicit_close():
 
 def test_cv2_gc_collection():
     """CV-2: Garbage collection after connection use -- tests GC cleanup path."""
-    import duckdb
 
     # Create connection in a function scope so it becomes eligible for GC
     def _inner():
@@ -422,7 +439,7 @@ def test_cv2_multiple_queries():
                     metrics := ['total', 'cnt']
                 )
             """).fetchall()
-            print(f"  Query {i+1}: {result}")
+            print(f"  Query {i + 1}: {result}")
             assert len(result) == 1
 
         # Also query with dimensions
@@ -433,7 +450,7 @@ def test_cv2_multiple_queries():
                     metrics := ['total']
                 )
             """).fetchall()
-            print(f"  Dim query {i+1}: {result}")
+            print(f"  Dim query {i + 1}: {result}")
             assert len(result) == 3
     finally:
         con.close()
@@ -442,6 +459,7 @@ def test_cv2_multiple_queries():
 # ---------------------------------------------------------------------------
 # CV-3: duckdb_query during bind/plan phase
 # ---------------------------------------------------------------------------
+
 
 def test_cv3_inmemory_bind():
     """CV-3: In-memory DB bind-time SQL execution -- tests LIMIT 0 on query_conn."""
@@ -499,12 +517,14 @@ def test_cv3_file_backed_bind():
             con.close()
     finally:
         import shutil
+
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
 # CV-4: Materialized vs streaming result confusion
 # ---------------------------------------------------------------------------
+
 
 def test_cv4_large_result():
     """CV-4: Large result set (10,000 rows) -- forces multiple chunks."""
@@ -571,8 +591,10 @@ def test_cv4_empty_result():
 # CV-5: extra_info pointer lifetime
 # ---------------------------------------------------------------------------
 
+
 def test_cv5_define_query_define_query():
-    """CV-5: Multiple define/query cycles -- tests extra_info pointer stability.
+    """
+    CV-5: Multiple define/query cycles -- tests extra_info pointer stability.
 
     Define view A, query A, define view B, query B, query A again.
     Exercises extra_info stability across multiple registrations.
@@ -637,9 +659,17 @@ def test_cv5_define_query_define_query():
 ALL_TESTS = [
     # CV-1: Type mismatch
     ("test_cv1_basic_types", "CV-1: Basic types (VARCHAR, INTEGER, BIGINT)", test_cv1_basic_types),
-    ("test_cv1_decimal_sum", "CV-1: DECIMAL sum() -- most likely crash trigger", test_cv1_decimal_sum),
+    (
+        "test_cv1_decimal_sum",
+        "CV-1: DECIMAL sum() -- most likely crash trigger",
+        test_cv1_decimal_sum,
+    ),
     ("test_cv1_date_trunc", "CV-1: date_trunc dimension + count(*)", test_cv1_date_trunc),
-    ("test_cv1_mixed_aggregates", "CV-1: Mixed aggregates (count, sum, avg, min)", test_cv1_mixed_aggregates),
+    (
+        "test_cv1_mixed_aggregates",
+        "CV-1: Mixed aggregates (count, sum, avg, min)",
+        test_cv1_mixed_aggregates,
+    ),
     ("test_cv1_many_types", "CV-1: Wide table with many column types", test_cv1_many_types),
     # CV-2: Connection lifetime
     ("test_cv2_explicit_close", "CV-2: Explicit connection close", test_cv2_explicit_close),
@@ -652,15 +682,19 @@ ALL_TESTS = [
     ("test_cv4_large_result", "CV-4: Large result (10,000 rows)", test_cv4_large_result),
     ("test_cv4_empty_result", "CV-4: Empty result (0 rows)", test_cv4_empty_result),
     # CV-5: extra_info lifetime
-    ("test_cv5_define_query_define_query", "CV-5: Multiple define/query cycles", test_cv5_define_query_define_query),
+    (
+        "test_cv5_define_query_define_query",
+        "CV-5: Multiple define/query cycles",
+        test_cv5_define_query_define_query,
+    ),
 ]
 
 
 def main():
     import duckdb
 
-    print(f"DuckDB Semantic Views - Python vtab Crash Reproduction")
-    print(f"=" * 60)
+    print("DuckDB Semantic Views - Python vtab Crash Reproduction")
+    print("=" * 60)
     print(f"Python: {sys.version}")
     print(f"Platform: {platform.platform()}")
     print(f"DuckDB: {duckdb.__version__}")
@@ -681,9 +715,9 @@ def main():
             failed += 1
 
     # Summary
-    print(f"\n{'='*60}")
-    print(f"SUMMARY")
-    print(f"{'='*60}")
+    print(f"\n{'=' * 60}")
+    print("SUMMARY")
+    print(f"{'=' * 60}")
     for name, description, ok in results:
         status = "PASS" if ok else "FAIL"
         print(f"  [{status}] {name} ({description})")

@@ -1,4 +1,5 @@
-"""Custom Pygments lexer for SQL grammar notation.
+"""
+Custom Pygments lexer for SQL grammar notation.
 
 Highlights SQL grammar syntax diagrams with 4 token types:
   - Keywords (CREATE, SEMANTIC, VIEW, ...) -> Token.Keyword

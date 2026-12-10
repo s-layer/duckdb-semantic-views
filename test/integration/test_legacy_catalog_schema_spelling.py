@@ -89,7 +89,8 @@ def _definition_json(schema_spelling: str) -> str:
 
 
 def _make_legacy_db(path: str, *, schema_spelling: str, create_schema: bool) -> None:
-    """Write a database in the PRE-scoping catalog shape.
+    """
+    Write a database in the PRE-scoping catalog shape.
 
     Built WITHOUT the extension loaded, so the table really is the old shape:
     `_definitions` keyed on `name` alone, with no `schema_name` column. That is
@@ -181,8 +182,7 @@ def test_create_or_replace_replaces_rather_than_duplicating() -> None:
             # index 4 (database, schema, view, table, name, type, synonyms,
             # comment).
             metrics = [
-                r[4]
-                for r in conn.execute("SHOW SEMANTIC METRICS IN analytics.v").fetchall()
+                r[4] for r in conn.execute("SHOW SEMANTIC METRICS IN analytics.v").fetchall()
             ]
             assert metrics == ["cnt2"], (
                 f"reads must return the replaced definition, got metrics {metrics}"
@@ -194,7 +194,8 @@ def test_create_or_replace_replaces_rather_than_duplicating() -> None:
 
 
 def test_unknown_schema_spelling_is_carried_across() -> None:
-    """A schema the catalog does not know cannot be canonicalised.
+    """
+    A schema the catalog does not know cannot be canonicalised.
 
     The row must still migrate — losing a definition here is unrecoverable, and
     such a row is no worse off than it was before the migration.

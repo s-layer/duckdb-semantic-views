@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Insert a bullet under the ``## [Unreleased]`` -> ``### <category>`` section.
+"""
+Insert a bullet under the ``## [Unreleased]`` -> ``### <category>`` section.
 
 Used by the DuckDB Version Monitor workflow so an automated DuckDB-pin bump also
 records itself in the changelog, in the project's Keep-a-Changelog format, under
@@ -50,7 +51,7 @@ def main():
     lines = open(CHANGELOG, encoding="utf-8").read().split("\n")
 
     try:
-        start = next(i for i, l in enumerate(lines) if l.strip() == "## [Unreleased]")
+        start = next(i for i, ln in enumerate(lines) if ln.strip() == "## [Unreleased]")
     except StopIteration:
         sys.exit("could not find '## [Unreleased]' heading in CHANGELOG.md")
     end = next(
@@ -60,14 +61,14 @@ def main():
     block = lines[start + 1 : end]
 
     bullet_line = f"- {bullet}"
-    if any(bullet.strip() in l for l in block):
+    if any(bullet.strip() in ln for ln in block):
         print("changelog: bullet already present; no change")
         return
 
-    block = [l for l in block if l.strip() != PLACEHOLDER]
+    block = [ln for ln in block if ln.strip() != PLACEHOLDER]
 
     cat_head = f"### {category}"
-    head_idx = next((i for i, l in enumerate(block) if l.strip() == cat_head), None)
+    head_idx = next((i for i, ln in enumerate(block) if ln.strip() == cat_head), None)
     if head_idx is not None:
         # Append after the last bullet of this subsection, including the indented
         # continuation lines of a wrapped bullet (inserting after a bullet's
@@ -86,8 +87,8 @@ def main():
         rank = {c: i for i, c in enumerate(CATEGORIES)}
         mine = rank[category]
         insert_at = len(block)
-        for i, l in enumerate(block):
-            s = l.strip()
+        for i, ln in enumerate(block):
+            s = ln.strip()
             if s.startswith("### "):
                 other = s[4:].strip()
                 if rank.get(other, 999) > mine:

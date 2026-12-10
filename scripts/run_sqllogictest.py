@@ -81,7 +81,8 @@ class FileOutcome:
 
 
 class _InternalErrorWatch:
-    """Connection proxy that records every INTERNAL error before re-raising it.
+    """
+    Connection proxy that records every INTERNAL error before re-raising it.
 
     Only ``execute`` is watched: that is how the runner runs ``statement``
     blocks, the only place an expected error can be written. ``query`` must

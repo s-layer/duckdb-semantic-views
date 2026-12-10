@@ -78,12 +78,10 @@ def seed(conn):
     conn.execute("CREATE SCHEMA analytics")
     conn.execute("CREATE SCHEMA staging")
     conn.execute(
-        "CREATE TABLE main.orders (id INTEGER PRIMARY KEY, amount INTEGER, "
-        "region VARCHAR)"
+        "CREATE TABLE main.orders (id INTEGER PRIMARY KEY, amount INTEGER, region VARCHAR)"
     )
     conn.execute(
-        "INSERT INTO main.orders VALUES (1, 100, 'north'), (2, 250, 'south'), "
-        "(3, 50, 'north')"
+        "INSERT INTO main.orders VALUES (1, 100, 'north'), (2, 250, 'south'), (3, 50, 'north')"
     )
     conn.execute(
         """CREATE SEMANTIC VIEW analytics.sales AS
@@ -96,8 +94,7 @@ def seed(conn):
 def schema_of(conn, name):
     """Which schemas hold a semantic view of this name, sorted."""
     rows = conn.execute(
-        "SELECT schema_name FROM list_semantic_views() WHERE name = ? "
-        "ORDER BY schema_name",
+        "SELECT schema_name FROM list_semantic_views() WHERE name = ? ORDER BY schema_name",
         [name],
     ).fetchall()
     return [r[0] for r in rows]
@@ -120,9 +117,7 @@ def main():
         print("1. The two-argument form relocates the view (the bug):")
         conn = make_connection(db_path)
         seed(conn)
-        ddl = conn.execute(
-            "SELECT GET_DDL('SEMANTIC_VIEW', 'analytics.sales')"
-        ).fetchone()[0]
+        ddl = conn.execute("SELECT GET_DDL('SEMANTIC_VIEW', 'analytics.sales')").fetchone()[0]
         check(
             "unqualified DDL header",
             ddl.splitlines()[0],
@@ -142,9 +137,7 @@ def main():
         print("\n2. The third argument round-trips the view to its own schema:")
         conn = make_connection(db_path)
         seed(conn)
-        ddl = conn.execute(
-            "SELECT GET_DDL('SEMANTIC_VIEW', 'analytics.sales', true)"
-        ).fetchone()[0]
+        ddl = conn.execute("SELECT GET_DDL('SEMANTIC_VIEW', 'analytics.sales', true)").fetchone()[0]
         check(
             "qualified DDL header",
             ddl.splitlines()[0],

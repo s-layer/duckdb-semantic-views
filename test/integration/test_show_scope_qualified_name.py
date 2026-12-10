@@ -75,7 +75,8 @@ def make_connection(db_path):
 
 
 def view_names(conn, sql):
-    """Names from a SHOW SEMANTIC VIEWS statement, sorted.
+    """
+    Names from a SHOW SEMANTIC VIEWS statement, sorted.
 
     Column 1 is `name`; column 0 is the live `created_on` — the reason this
     assertion cannot be written into a .test file.
@@ -84,7 +85,8 @@ def view_names(conn, sql):
 
 
 def make_view(conn, name, schema):
-    """Create a semantic view recorded as living in `schema`.
+    """
+    Create a semantic view recorded as living in `schema`.
 
     The `USE` is load-bearing and not incidental setup: `schema_name` is stamped
     from `current_schema()`, so a qualified CREATE name does NOT determine it —
@@ -117,8 +119,7 @@ def main():
     # Guard the fixture: if the stamp is not what the assertions below assume,
     # every "expected []" case would pass vacuously.
     stamped = conn.execute(
-        "SELECT database_name, schema_name FROM list_semantic_views() "
-        "WHERE name = 'v_primary'"
+        "SELECT database_name, schema_name FROM list_semantic_views() WHERE name = 'v_primary'"
     ).fetchall()
     check("fixture — v_primary is stamped in the right db/schema", stamped, [(db, "analytics")])
 

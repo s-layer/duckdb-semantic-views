@@ -81,7 +81,8 @@ def make_connection():
 
 
 def view_names(conn, sql):
-    """Names returned by a SHOW SEMANTIC VIEWS statement, sorted.
+    """
+    Names returned by a SHOW SEMANTIC VIEWS statement, sorted.
 
     Column 1 is `name`; column 0 is the live `created_on`, which is precisely
     why this assertion cannot live in a .test file.
@@ -117,8 +118,7 @@ def main():
     stamps = sorted(
         row[0]
         for row in conn.execute(
-            "SELECT schema_name FROM list_semantic_views() "
-            "WHERE name IN ('v_upper', 'v_lower')"
+            "SELECT schema_name FROM list_semantic_views() WHERE name IN ('v_upper', 'v_lower')"
         ).fetchall()
     )
     print("Precondition — both views carry the catalog's own spelling:")

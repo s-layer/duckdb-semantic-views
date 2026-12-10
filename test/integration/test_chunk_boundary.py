@@ -55,9 +55,7 @@ N_VIEWS = 2100
 
 
 def build_wide_view_sql(view_name: str, num_dims: int) -> str:
-    dims = ",\n            ".join(
-        f"o.d_{i:04d} AS o.region" for i in range(num_dims)
-    )
+    dims = ",\n            ".join(f"o.d_{i:04d} AS o.region" for i in range(num_dims))
     return f"""
         CREATE SEMANTIC VIEW {view_name} AS
           TABLES (o AS cb_orders PRIMARY KEY (id))
@@ -88,8 +86,7 @@ def run_tests() -> int:
     conn.execute("LOAD semantic_views")
 
     conn.execute(
-        "CREATE TABLE cb_orders ("
-        "id INTEGER PRIMARY KEY, region VARCHAR, amount DECIMAL(10,2))"
+        "CREATE TABLE cb_orders (id INTEGER PRIMARY KEY, region VARCHAR, amount DECIMAL(10,2))"
     )
     conn.execute("INSERT INTO cb_orders VALUES (1, 'US', 100.00)")
 
@@ -107,9 +104,7 @@ def run_tests() -> int:
     conn.execute(build_wide_view_sql("cb_wide", N_DIMS))
 
     expected_names = {f"d_{i:04d}" for i in range(N_DIMS)}
-    rows = conn.execute(
-        "SELECT name FROM show_semantic_dimensions_all()"
-    ).fetchall()
+    rows = conn.execute("SELECT name FROM show_semantic_dimensions_all()").fetchall()
     names = [r[0] for r in rows]
     check(
         f"show_semantic_dimensions_all row count == {N_DIMS}",
@@ -171,10 +166,7 @@ def run_tests() -> int:
     print(f"  ({N_VIEWS - 1} CREATEs in {time.monotonic() - t0:.1f}s)")
 
     expected_views = {"cb_wide"} | {f"cb_v_{i:04d}" for i in range(N_VIEWS - 1)}
-    view_names = [
-        r[0]
-        for r in conn.execute("SELECT name FROM list_semantic_views()").fetchall()
-    ]
+    view_names = [r[0] for r in conn.execute("SELECT name FROM list_semantic_views()").fetchall()]
     check(
         f"list_semantic_views row count == {N_VIEWS}",
         len(view_names) == N_VIEWS,

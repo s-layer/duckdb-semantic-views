@@ -11,9 +11,10 @@ attempt to CREATE the same semantic view name. DuckDB's primary-key constraint
 on `semantic_layer._definitions(name)` serializes the inserts, so exactly one
 thread must succeed and the other must see a clear conflict error.
 
-Before CREATE lowered to an INSERT against `_definitions` (v0.8.0+), CREATE went through the legacy plan_function which committed
-out-of-band — concurrency semantics were undefined. v0.8.0 keeps the same
-serialization guarantee while collapsing onto a single execution path.
+Before CREATE lowered to an INSERT against `_definitions` (v0.8.0+), CREATE went
+through the legacy plan_function which committed out-of-band — concurrency semantics
+were undefined. v0.8.0 keeps the same serialization guarantee while collapsing onto a
+single execution path.
 
 Scope note: these tests cover the CREATE / CREATE IF NOT EXISTS races only.
 The non-IF-EXISTS DROP/ALTER existence guard (`SELECT CASE WHEN NOT EXISTS
@@ -162,10 +163,7 @@ def test_concurrent_create_serializes() -> bool:
         # extension's friendly duplicate-name message.
         losing_msg = str(failures[0].error or "")
         if "shared_view" not in losing_msg and "constraint" not in losing_msg.lower():
-            print(
-                "FAIL: losing thread error did not look like a name conflict: "
-                f"{losing_msg!r}"
-            )
+            print(f"FAIL: losing thread error did not look like a name conflict: {losing_msg!r}")
             return False
 
         print("PASS: exactly one concurrent CREATE committed")
@@ -173,7 +171,8 @@ def test_concurrent_create_serializes() -> bool:
 
 
 def test_concurrent_create_if_not_exists_serializes() -> bool:
-    """Cross-connection CREATE IF NOT EXISTS race: PK constraint serializes.
+    """
+    Cross-connection CREATE IF NOT EXISTS race: PK constraint serializes.
 
     INSERT OR IGNORE absorbs *same-snapshot* duplicates atomically (handled
     by the in-snapshot fast-path tests in v080_transactional_ddl.test), but
@@ -234,10 +233,7 @@ def test_concurrent_create_if_not_exists_serializes() -> bool:
         # through.
         losing_msg = str(failures[0].error or "")
         if "ine_view" not in losing_msg and "constraint" not in losing_msg.lower():
-            print(
-                "FAIL: losing thread error did not look like a name conflict: "
-                f"{losing_msg!r}"
-            )
+            print(f"FAIL: losing thread error did not look like a name conflict: {losing_msg!r}")
             return False
 
         print("PASS: concurrent CREATE IF NOT EXISTS serialized on PK constraint")

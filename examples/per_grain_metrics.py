@@ -18,6 +18,7 @@ queries:
 Each section prints the value the base-anchored formulation used to produce, so
 the difference per-grain aggregation makes is visible rather than asserted.
 """
+
 import duckdb
 
 con = duckdb.connect(config={"allow_unsigned_extensions": "true"})

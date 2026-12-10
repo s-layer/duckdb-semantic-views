@@ -58,7 +58,8 @@ EXT_PATH = get_extension_path()
 
 
 def _open(db_path: str, *, read_only: bool, load_ext: bool = True):
-    """Open a DuckDB connection at ``db_path``. ``read_only`` selects mode.
+    """
+    Open a DuckDB connection at ``db_path``. ``read_only`` selects mode.
     ``load_ext`` controls whether the semantic_views extension is FORCE
     INSTALLed and LOADed before returning. Defaults True; set False to
     produce a writable seed handle that lays down a DuckDB header
@@ -79,7 +80,8 @@ def _open(db_path: str, *, read_only: bool, load_ext: bool = True):
 
 
 def test_drop_on_fresh_readonly_clear_error():
-    """WR-03 (D-17, D-18): DROP/ALTER on never-bootstrapped RO DB must
+    """
+    WR-03 (D-17, D-18): DROP/ALTER on never-bootstrapped RO DB must
     surface the canonical "semantic view 'X' does not exist" wording, not
     the lower-level "Catalog Error: Table _definitions does not exist"
     implementation leak.

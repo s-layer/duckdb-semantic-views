@@ -120,7 +120,8 @@ class WorkerResult:
 
 
 def categorise(exc: Exception) -> str:
-    """Map an exception raised by a CREATE/DROP/ALTER to one of four known
+    """
+    Map an exception raised by a CREATE/DROP/ALTER to one of four known
     categories, or ``unknown_error`` for anything else."""
     msg = str(exc)
     if "already exists" in msg:
@@ -133,10 +134,7 @@ def categorise(exc: Exception) -> str:
     #       UNIQUE constraint violation: duplicate key "v_X"'
     if "Duplicate key" in msg and "primary key constraint" in msg:
         return "constraint_violation"
-    if (
-        "PRIMARY KEY or UNIQUE constraint violation" in msg
-        and "duplicate key" in msg
-    ):
+    if "PRIMARY KEY or UNIQUE constraint violation" in msg and "duplicate key" in msg:
         return "constraint_violation"
     # Optimistic-concurrency rollback for two transactions that both
     # wrote to the same row of _definitions (concurrent DROP/ALTER on the
@@ -154,7 +152,8 @@ def worker(
     gate: threading.Event,
     view_names: list,
 ) -> None:
-    """Each thread runs ``CALLS_PER_THREAD`` random operations from the set
+    """
+    Each thread runs ``CALLS_PER_THREAD`` random operations from the set
     {CREATE, DROP, ALTER} on a random view name from ``view_names``.
 
     Per-thread RNG is seeded deterministically from ``thread_id`` for
@@ -205,9 +204,7 @@ def worker(
             elif cat == "tuple_conflict":
                 result.tuple_conflict += 1
             else:
-                result.unknown_errors.append(
-                    f"thread {thread_id} op={op} view={view}: {exc!r}"
-                )
+                result.unknown_errors.append(f"thread {thread_id} op={op} view={view}: {exc!r}")
 
     result.ok = True
 
@@ -282,10 +279,7 @@ def test_concurrent_writes_per_call_conn() -> bool:
                     for line in r.unknown_errors:
                         print(f"FAIL: {line}")
             if unknown_total > 0:
-                print(
-                    f"FAIL: {unknown_total} unknown_error outcomes across "
-                    f"{NUM_THREADS} threads"
-                )
+                print(f"FAIL: {unknown_total} unknown_error outcomes across {NUM_THREADS} threads")
                 return False
 
             # 5. Final-state check: list_semantic_views() output must be a

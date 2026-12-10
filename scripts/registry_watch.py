@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check that the community-extensions registry serves semantic_views for a DuckDB release.
+"""
+Check that the community-extensions registry serves semantic_views for a DuckDB release.
 
 The registry builds every extension for its default DuckDB from the commit in
 description.yml's `repo.ref`. When DuckDB ships a release that commit doesn't compile
@@ -82,8 +83,14 @@ def parse_time(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
-def check(version: str, description: str, published: str, now: str, grace_days: str,
-          base: str = DEFAULT_BASE) -> dict:
+def check(
+    version: str,
+    description: str,
+    published: str,
+    now: str,
+    grace_days: str,
+    base: str = DEFAULT_BASE,
+) -> dict:
     if not re.fullmatch(r"v\d+\.\d+\.\d+", version):
         sys.exit(f"unexpected DuckDB version {version!r} (want vX.Y.Z)")
     present, missing = [], []

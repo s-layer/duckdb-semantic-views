@@ -43,7 +43,8 @@ from test_ducklake_helpers import get_ext_dir, get_extension_path
 
 
 def build_large_view_sql(view_name: str, num_metrics: int) -> str:
-    """Compose a CREATE SEMANTIC VIEW with enough metrics + long comments
+    """
+    Compose a CREATE SEMANTIC VIEW with enough metrics + long comments
     that the enriched JSON definition exceeds 64 KB once rewritten as
     ``INSERT INTO _definitions VALUES ('<name>', '<json>')``.
 
@@ -52,8 +53,7 @@ def build_large_view_sql(view_name: str, num_metrics: int) -> str:
     """
     long_comment = "x" * 600
     metrics = ",\n            ".join(
-        f"o.metric_{i:04d} AS SUM(o.amount) COMMENT = '{long_comment}'"
-        for i in range(num_metrics)
+        f"o.metric_{i:04d} AS SUM(o.amount) COMMENT = '{long_comment}'" for i in range(num_metrics)
     )
     return f"""
         CREATE SEMANTIC VIEW {view_name} AS
@@ -85,8 +85,7 @@ def run_test() -> int:
     conn.execute("LOAD semantic_views")
 
     conn.execute(
-        "CREATE TABLE large_orders ("
-        "id INTEGER PRIMARY KEY, region VARCHAR, amount DECIMAL(10,2))"
+        "CREATE TABLE large_orders (id INTEGER PRIMARY KEY, region VARCHAR, amount DECIMAL(10,2))"
     )
     conn.execute("INSERT INTO large_orders VALUES (1, 'US', 100.00)")
 
@@ -127,8 +126,7 @@ def run_test() -> int:
         "SELECT count(*) FROM show_semantic_metrics('large_view')"
     ).fetchone()
     if metric_count != num_metrics:
-        print(f"  FAIL: show_semantic_metrics() returned {metric_count}, "
-              f"expected {num_metrics}")
+        print(f"  FAIL: show_semantic_metrics() returned {metric_count}, expected {num_metrics}")
         return 1
 
     # And confirm a query round-trip works on a representative metric.

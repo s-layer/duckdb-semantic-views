@@ -76,7 +76,8 @@ def open_writable(db_path: str):
 
 
 def open_readonly(db_path: str):
-    """Open a read-only DuckDB connection and LOAD the extension.
+    """
+    Open a read-only DuckDB connection and LOAD the extension.
 
     Note: FORCE INSTALL is unnecessary here — the extension is already
     installed by open_writable() in the same EXT_DIR cache.
@@ -98,7 +99,8 @@ def open_readonly(db_path: str):
 
 
 def bootstrap_in_subprocess(db_path: str, ddl_statements: list[str]) -> None:
-    """Bootstrap a DuckDB file in a subprocess so the parent stays clean.
+    """
+    Bootstrap a DuckDB file in a subprocess so the parent stays clean.
 
     Phase 62's OverrideContext is attached per-DBConfig and keeps the
     catalog connection alive until process exit (intentional leak — see
@@ -137,7 +139,8 @@ def bootstrap_in_subprocess(db_path: str, ddl_statements: list[str]) -> None:
 
 
 def _connect_with_watchdog(path: str, watchdog_seconds: float = 5.0, **kwargs):
-    """Open a DuckDB connection inside a daemon thread with a wall-clock budget.
+    """
+    Open a DuckDB connection inside a daemon thread with a wall-clock budget.
 
     Phase 65 (v0.9.1) — root cause: the extension's long-lived `catalog_conn`
     / `query_conn` (opened in `init_extension` at `src/lib.rs:493-508`) hold
@@ -233,7 +236,8 @@ def run_test(name, test_fn):
 
 
 def _missing_view_error_substrings():
-    """Acceptable substrings for "view not found" errors across reader paths.
+    """
+    Acceptable substrings for "view not found" errors across reader paths.
 
     Per RESEARCH §4 (Coverage strategy — RO-05 acceptance flexibility),
     tests must not pin to one DuckDB error sentence. The reader paths use
@@ -249,9 +253,7 @@ def _missing_view_error_substrings():
 
 def _assert_missing_view_error(err_msg: str):
     subs = _missing_view_error_substrings()
-    assert any(s in err_msg for s in subs), (
-        f"expected one of {subs} in error, got: {err_msg}"
-    )
+    assert any(s in err_msg for s in subs), f"expected one of {subs} in error, got: {err_msg}"
 
 
 def test_fresh_readonly_empty_list():
@@ -283,9 +285,7 @@ def test_fresh_readonly_empty_list():
 
             # RO-04 sub: FROM semantic_view('missing', ...) -> graceful catalog miss.
             try:
-                ro.execute(
-                    "SELECT * FROM semantic_view('missing', dimensions := ['x'])"
-                ).fetchall()
+                ro.execute("SELECT * FROM semantic_view('missing', dimensions := ['x'])").fetchall()
                 raise AssertionError("semantic_view should have failed for missing view")
             except duckdb.Error as e:
                 _assert_missing_view_error(str(e))
@@ -294,7 +294,8 @@ def test_fresh_readonly_empty_list():
 
 
 def test_bootstrapped_readonly_query_works():
-    """RO-01 / RO-02: bootstrap writable, reopen read-only, query works.
+    """
+    RO-01 / RO-02: bootstrap writable, reopen read-only, query works.
 
     Bootstraps in a SUBPROCESS so the parent's in-process DBConfig leak
     (Phase 62 OverrideContext) doesn't keep the file locked. See module
@@ -321,9 +322,7 @@ def test_bootstrapped_readonly_query_works():
         ro = open_readonly(db)
         try:
             # RO-02: list_semantic_views() returns the bootstrapped view.
-            names = [r[0] for r in ro.execute(
-                "SELECT name FROM list_semantic_views()"
-            ).fetchall()]
+            names = [r[0] for r in ro.execute("SELECT name FROM list_semantic_views()").fetchall()]
             assert names == ["v"], f"expected ['v'], got: {names}"
 
             # RO-02: describe_semantic_view returns rows.
@@ -343,7 +342,8 @@ def test_bootstrapped_readonly_query_works():
 
 
 def test_readonly_ddl_fails():
-    """RO-05: CREATE / DROP / ALTER on bootstrapped read-only DB -> DuckDB read-only error.
+    """
+    RO-05: CREATE / DROP / ALTER on bootstrapped read-only DB -> DuckDB read-only error.
 
     Bootstraps in a SUBPROCESS so the parent's in-process DBConfig leak
     (Phase 62 OverrideContext) doesn't keep the file locked. See module
@@ -423,7 +423,8 @@ def test_readonly_ddl_fails():
 
 
 def test_in_process_bootstrap_then_readonly_fresh():
-    """B1 (LIFE-01): freshly bootstrapped DB → close → RO reopen in same process.
+    """
+    B1 (LIFE-01): freshly bootstrapped DB → close → RO reopen in same process.
 
     Bootstrap an empty DuckDB file in the SAME process (writable connection
     via `open_writable`), define a minimal semantic view, close, gc, then
@@ -450,19 +451,15 @@ def test_in_process_bootstrap_then_readonly_fresh():
         try:
             assert elapsed < 5.0, f"RO reopen took {elapsed:.2f}s (>=5.0)"
             ro.execute("LOAD semantic_views")
-            names = [
-                r[0]
-                for r in ro.execute(
-                    "SELECT name FROM list_semantic_views()"
-                ).fetchall()
-            ]
+            names = [r[0] for r in ro.execute("SELECT name FROM list_semantic_views()").fetchall()]
             assert names == ["v"], f"expected ['v'], got: {names}"
         finally:
             ro.close()
 
 
 def test_in_process_bootstrap_then_readonly_existing():
-    """B2 (LIFE-01): previously-bootstrapped DB → in-process RW LOAD → close → RO reopen.
+    """
+    B2 (LIFE-01): previously-bootstrapped DB → in-process RW LOAD → close → RO reopen.
 
     Bootstrap via the EXISTING subprocess helper (so the file is built
     cleanly), then in-process open writable, execute LOAD only, close,
@@ -497,19 +494,15 @@ def test_in_process_bootstrap_then_readonly_existing():
         try:
             assert elapsed < 5.0, f"RO reopen took {elapsed:.2f}s (>=5.0)"
             ro.execute("LOAD semantic_views")
-            names = [
-                r[0]
-                for r in ro.execute(
-                    "SELECT name FROM list_semantic_views()"
-                ).fetchall()
-            ]
+            names = [r[0] for r in ro.execute("SELECT name FROM list_semantic_views()").fetchall()]
             assert names == ["v"], f"expected ['v'], got: {names}"
         finally:
             ro.close()
 
 
 def test_in_process_load_only_then_readonly():
-    """B3 (LIFE-01 isolation): LOAD only (no CREATE) → close → RO reopen.
+    """
+    B3 (LIFE-01 isolation): LOAD only (no CREATE) → close → RO reopen.
 
     Isolates the leak to `LOAD semantic_views` itself rather than to
     `CREATE SEMANTIC VIEW`. If this test fails the same way as B1/B2 on
@@ -547,7 +540,8 @@ def test_in_process_load_only_then_readonly():
 
 
 def test_in_process_readonly_then_readwrite():
-    """B4 / D-09: bootstrap → in-process RO open → close → RW reopen.
+    """
+    B4 / D-09: bootstrap → in-process RO open → close → RW reopen.
 
     Reverse direction of B1/B2. Same root cause (shared
     `DBInstanceCache` key — RESEARCH §5.3) so this should fail on
@@ -582,7 +576,8 @@ def test_in_process_readonly_then_readwrite():
 
 
 def test_in_process_bootstrap_then_readonly_semantic_view_select():
-    """D-03b #1 (LIFE-01 / criterion 3): post-reopen semantic_view() SELECT.
+    """
+    D-03b #1 (LIFE-01 / criterion 3): post-reopen semantic_view() SELECT.
 
     B1 prologue (in-process bootstrap, close, watchdog-wrapped RO reopen)
     plus a post-reopen ``semantic_view('v', dimensions := [...], metrics
@@ -626,7 +621,8 @@ def test_in_process_bootstrap_then_readonly_semantic_view_select():
 
 
 def test_in_process_bootstrap_then_readonly_describe():
-    """D-03b #2 (LIFE-01 / criterion 3): post-reopen describe_semantic_view().
+    """
+    D-03b #2 (LIFE-01 / criterion 3): post-reopen describe_semantic_view().
 
     Exercises the ``describe_semantic_view`` bind callback (Plan 05
     migration target) against an in-process RW->RO reopened connection.
@@ -649,16 +645,15 @@ def test_in_process_bootstrap_then_readonly_describe():
         try:
             assert elapsed < 5.0, f"RO reopen took {elapsed:.2f}s (>=5.0)"
             ro.execute("LOAD semantic_views")
-            rows = ro.execute(
-                "FROM describe_semantic_view('v')"
-            ).fetchall()
+            rows = ro.execute("FROM describe_semantic_view('v')").fetchall()
             assert len(rows) > 0, "describe_semantic_view returned no rows"
         finally:
             ro.close()
 
 
 def test_in_process_bootstrap_then_readonly_show_dimensions():
-    """D-03b #3 (LIFE-01 / criterion 3): post-reopen SHOW SEMANTIC DIMENSIONS.
+    """
+    D-03b #3 (LIFE-01 / criterion 3): post-reopen SHOW SEMANTIC DIMENSIONS.
 
     Representative SHOW command — exercises the SHOW dispatch path's
     bind callback against an in-process RW->RO reopened connection.
@@ -693,7 +688,8 @@ def test_in_process_bootstrap_then_readonly_show_dimensions():
 
 
 def test_in_process_bootstrap_then_readonly_get_ddl():
-    """D-03b #4 (LIFE-01 / criterion 3): post-reopen get_ddl() round-trip.
+    """
+    D-03b #4 (LIFE-01 / criterion 3): post-reopen get_ddl() round-trip.
 
     Exercises the ``get_ddl`` scalar function (Plan 05 migration target)
     against an in-process RW->RO reopened connection.
@@ -728,7 +724,8 @@ def test_in_process_bootstrap_then_readonly_get_ddl():
 
 
 def test_repeated_load_close_no_busy_spin():
-    """B11 (LIFE-02 audit): 50 sequential file-backed bootstrap+close cycles.
+    """
+    B11 (LIFE-02 audit): 50 sequential file-backed bootstrap+close cycles.
 
     Each iteration creates a fresh tempfile DB, opens writable,
     LOAD + CREATE, closes, then reopens read-only via the watchdog
@@ -766,9 +763,7 @@ def test_repeated_load_close_no_busy_spin():
                 config=_connect_config(),
             )
             try:
-                assert elapsed < 5.0, (
-                    f"iter {i}: RO reopen took {elapsed:.2f}s (>=5.0)"
-                )
+                assert elapsed < 5.0, f"iter {i}: RO reopen took {elapsed:.2f}s (>=5.0)"
             finally:
                 ro.close()
 
@@ -788,23 +783,41 @@ if __name__ == "__main__":
         # docstring. B11 is last because its post-failure leak is the
         # heaviest (each loop iteration leaks an unkillable C++ spin
         # thread until the first failure aborts).
-        run_test("test_in_process_bootstrap_then_readonly_fresh",   test_in_process_bootstrap_then_readonly_fresh),
-        run_test("test_in_process_bootstrap_then_readonly_existing", test_in_process_bootstrap_then_readonly_existing),
-        run_test("test_in_process_load_only_then_readonly",          test_in_process_load_only_then_readonly),
-        run_test("test_in_process_readonly_then_readwrite",          test_in_process_readonly_then_readwrite),
+        run_test(
+            "test_in_process_bootstrap_then_readonly_fresh",
+            test_in_process_bootstrap_then_readonly_fresh,
+        ),
+        run_test(
+            "test_in_process_bootstrap_then_readonly_existing",
+            test_in_process_bootstrap_then_readonly_existing,
+        ),
+        run_test(
+            "test_in_process_load_only_then_readonly", test_in_process_load_only_then_readonly
+        ),
+        run_test(
+            "test_in_process_readonly_then_readwrite", test_in_process_readonly_then_readwrite
+        ),
         # Plan 06 D-03b post-reopen tests — exercise the read-side bind
         # callbacks (semantic_view / describe / SHOW / get_ddl) against an
         # in-process RW->RO reopened connection. All four must pass on
         # milestone/v0.10.0 (LIFE-01 / ROADMAP success criterion 3).
-        run_test("test_in_process_bootstrap_then_readonly_semantic_view_select",
-                 test_in_process_bootstrap_then_readonly_semantic_view_select),
-        run_test("test_in_process_bootstrap_then_readonly_describe",
-                 test_in_process_bootstrap_then_readonly_describe),
-        run_test("test_in_process_bootstrap_then_readonly_show_dimensions",
-                 test_in_process_bootstrap_then_readonly_show_dimensions),
-        run_test("test_in_process_bootstrap_then_readonly_get_ddl",
-                 test_in_process_bootstrap_then_readonly_get_ddl),
-        run_test("test_repeated_load_close_no_busy_spin",            test_repeated_load_close_no_busy_spin),
+        run_test(
+            "test_in_process_bootstrap_then_readonly_semantic_view_select",
+            test_in_process_bootstrap_then_readonly_semantic_view_select,
+        ),
+        run_test(
+            "test_in_process_bootstrap_then_readonly_describe",
+            test_in_process_bootstrap_then_readonly_describe,
+        ),
+        run_test(
+            "test_in_process_bootstrap_then_readonly_show_dimensions",
+            test_in_process_bootstrap_then_readonly_show_dimensions,
+        ),
+        run_test(
+            "test_in_process_bootstrap_then_readonly_get_ddl",
+            test_in_process_bootstrap_then_readonly_get_ddl,
+        ),
+        run_test("test_repeated_load_close_no_busy_spin", test_repeated_load_close_no_busy_spin),
     ]
     passed = sum(results)
     total = len(results)

@@ -59,8 +59,7 @@ def make_connection(db_path: str):
 
 def setup_db(conn, view_name: str, region_value: str):
     conn.execute(
-        "CREATE TABLE orders (id INTEGER PRIMARY KEY, "
-        "amount DECIMAL(10,2), region VARCHAR)"
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, amount DECIMAL(10,2), region VARCHAR)"
     )
     conn.execute(f"INSERT INTO orders VALUES (1, 100.00, '{region_value}')")
     conn.execute(
@@ -102,18 +101,14 @@ def test_multi_db_isolation():
             setup_db(con2, "view_db2", "EU")
 
             # list_semantic_views on each connection should only see its own view.
-            db1_views = {row[0] for row in con1.execute(
-                "SELECT name FROM list_semantic_views()"
-            ).fetchall()}
-            db2_views = {row[0] for row in con2.execute(
-                "SELECT name FROM list_semantic_views()"
-            ).fetchall()}
-            assert db1_views == {"view_db1"}, (
-                f"db1 should see only view_db1, got: {db1_views}"
-            )
-            assert db2_views == {"view_db2"}, (
-                f"db2 should see only view_db2, got: {db2_views}"
-            )
+            db1_views = {
+                row[0] for row in con1.execute("SELECT name FROM list_semantic_views()").fetchall()
+            }
+            db2_views = {
+                row[0] for row in con2.execute("SELECT name FROM list_semantic_views()").fetchall()
+            }
+            assert db1_views == {"view_db1"}, f"db1 should see only view_db1, got: {db1_views}"
+            assert db2_views == {"view_db2"}, f"db2 should see only view_db2, got: {db2_views}"
 
             # DESCRIBE lowers (through its grammar production) into a SELECT against the
             # read-side table function. The original cross-DB-routing bug
@@ -128,9 +123,7 @@ def test_multi_db_isolation():
             # Cross-DB DESCRIBE must error: each view is local to its own DB.
             try:
                 con1.execute("DESCRIBE SEMANTIC VIEW view_db2").fetchall()
-                raise AssertionError(
-                    "con1 should not see view_db2 (cross-DB leak)"
-                )
+                raise AssertionError("con1 should not see view_db2 (cross-DB leak)")
             except AssertionError:
                 raise
             except Exception:
@@ -138,9 +131,7 @@ def test_multi_db_isolation():
 
             try:
                 con2.execute("DESCRIBE SEMANTIC VIEW view_db1").fetchall()
-                raise AssertionError(
-                    "con2 should not see view_db1 (cross-DB leak)"
-                )
+                raise AssertionError("con2 should not see view_db1 (cross-DB leak)")
             except AssertionError:
                 raise
             except Exception:
@@ -152,25 +143,18 @@ def test_multi_db_isolation():
             # making sure each connection's SHOW resolves against its own DB.
             # Column 1 of the SHOW result is `name` (column 0 is `created_on`).
             for _ in range(3):
-                db1_now = {row[1] for row in con1.execute(
-                    "SHOW SEMANTIC VIEWS"
-                ).fetchall()}
-                db2_now = {row[1] for row in con2.execute(
-                    "SHOW SEMANTIC VIEWS"
-                ).fetchall()}
-                assert db1_now == {"view_db1"}, (
-                    f"db1 SHOW should see only view_db1, got: {db1_now}"
-                )
-                assert db2_now == {"view_db2"}, (
-                    f"db2 SHOW should see only view_db2, got: {db2_now}"
-                )
+                db1_now = {row[1] for row in con1.execute("SHOW SEMANTIC VIEWS").fetchall()}
+                db2_now = {row[1] for row in con2.execute("SHOW SEMANTIC VIEWS").fetchall()}
+                assert db1_now == {"view_db1"}, f"db1 SHOW should see only view_db1, got: {db1_now}"
+                assert db2_now == {"view_db2"}, f"db2 SHOW should see only view_db2, got: {db2_now}"
         finally:
             con1.close()
             con2.close()
 
 
 def test_seventeen_dbs_sequential_create():
-    """B15 expanded — open 17 in-memory DBs sequentially, CREATE on each.
+    """
+    B15 expanded — open 17 in-memory DBs sequentially, CREATE on each.
 
     Pre-Phase-62: LRU evicts DB #1 on the 17th open and the next CREATE
     on its handle surfaces 'catalog context for this database has been
@@ -213,7 +197,8 @@ def test_seventeen_dbs_sequential_create():
 
 
 def test_fifty_db_open_close_rss_bounded():
-    """B16 — sequentially open+close 50 in-memory DBs each running a CREATE.
+    """
+    B16 — sequentially open+close 50 in-memory DBs each running a CREATE.
 
     Asserts RSS does not grow pathologically. The catalog connection
     leaks one Connection object per DB (~few KB) — bounded by workload,
@@ -258,9 +243,7 @@ def test_fifty_db_open_close_rss_bounded():
     else:
         delta_mb = (end_rss - start_rss) / 1024
     print(f"  RSS delta over 50 iterations: {delta_mb:.1f} MB")
-    assert delta_mb < 500, (
-        f"RSS delta too large: {delta_mb:.1f} MB — possible per-DB retention bug"
-    )
+    assert delta_mb < 500, f"RSS delta too large: {delta_mb:.1f} MB — possible per-DB retention bug"
 
 
 def main():

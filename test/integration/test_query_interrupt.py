@@ -150,7 +150,8 @@ SV_SQL = """
 
 
 def plain_sql(depth):
-    """Hand-written twin of what the semantic view expands to.
+    """
+    Hand-written twin of what the semantic view expands to.
 
     Used as the control: DuckDB's own executor polls the interrupt flag, so this
     aborts early on every build, pre-fix and post-fix alike.

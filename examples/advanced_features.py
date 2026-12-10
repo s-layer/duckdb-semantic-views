@@ -13,6 +13,9 @@ Demonstrates v0.5.3 advanced semantic features:
   - Role-playing dimensions with USING RELATIONSHIPS
   - EXPLAIN / DESCRIBE for introspection
 """
+
+from collections import defaultdict
+
 import duckdb
 
 con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
@@ -228,7 +231,9 @@ INSERT INTO airports VALUES
     ('JFK', 'New York',      'US'),
     ('LHR', 'London',        'UK');
 
-CREATE TABLE flights (flight_id INTEGER, departure_code VARCHAR, arrival_code VARCHAR, carrier VARCHAR);
+CREATE TABLE flights (
+    flight_id INTEGER, departure_code VARCHAR, arrival_code VARCHAR, carrier VARCHAR
+);
 INSERT INTO flights VALUES
     (1, 'SFO', 'JFK', 'AA'),
     (2, 'JFK', 'LHR', 'BA'),
@@ -334,16 +339,16 @@ for row in con.execute("""
 
 print("\n=== Section 7: DESCRIBE -- Full metadata view ===")
 
-# DESCRIBE returns one row per property: (object_kind, object_name, parent_entity, property, property_value)
+# DESCRIBE returns one row per property:
+# (object_kind, object_name, parent_entity, property, property_value)
 rows = con.execute("DESCRIBE SEMANTIC VIEW flight_analytics").fetchall()
 
 # Group by object kind for readable output
-from collections import defaultdict
 by_kind = defaultdict(list)
 for row in rows:
     by_kind[row[0]].append(row)
 
-for kind in ['TABLE', 'RELATIONSHIP', 'DIMENSION', 'METRIC', 'DERIVED_METRIC']:
+for kind in ["TABLE", "RELATIONSHIP", "DIMENSION", "METRIC", "DERIVED_METRIC"]:
     if kind in by_kind:
         print(f"\n  {kind}s:")
         for r in by_kind[kind]:

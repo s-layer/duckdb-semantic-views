@@ -12,6 +12,7 @@ Demonstrates v0.7.0 features:
   - YAML export and round-trip
   - Materialization introspection (EXPLAIN, DESCRIBE, SHOW)
 """
+
 import duckdb
 import tempfile
 import os
@@ -126,16 +127,12 @@ metrics:
     source_table: s
 """
 
-with tempfile.NamedTemporaryFile(
-    mode="w", suffix=".yaml", delete=False
-) as f:
+with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
     f.write(yaml_content)
     yaml_path = f.name
 
 try:
-    con.execute(
-        f"CREATE SEMANTIC VIEW from_file FROM YAML FILE '{yaml_path}'"
-    )
+    con.execute(f"CREATE SEMANTIC VIEW from_file FROM YAML FILE '{yaml_path}'")
     result = con.execute("""
         SELECT * FROM semantic_view('from_file',
             dimensions := ['product'],
@@ -190,21 +187,15 @@ for row in explain2:
 
 print("\n=== Section 4: YAML export and round-trip ===")
 
-yaml_out = con.execute(
-    "SELECT read_yaml_from_semantic_view('sales_view')"
-).fetchone()[0]
+yaml_out = con.execute("SELECT read_yaml_from_semantic_view('sales_view')").fetchone()[0]
 print(f"Exported YAML ({len(yaml_out)} chars):")
 for line in yaml_out.split("\n")[:8]:
     print(f"  {line}")
 print("  ...")
 
 # Round-trip: create a new view from the exported YAML
-con.execute(
-    f"CREATE SEMANTIC VIEW roundtrip FROM YAML $yaml${yaml_out}$yaml$"
-)
-yaml_out2 = con.execute(
-    "SELECT read_yaml_from_semantic_view('roundtrip')"
-).fetchone()[0]
+con.execute(f"CREATE SEMANTIC VIEW roundtrip FROM YAML $yaml${yaml_out}$yaml$")
+yaml_out2 = con.execute("SELECT read_yaml_from_semantic_view('roundtrip')").fetchone()[0]
 print(f"\nRound-trip fidelity: {'MATCH' if yaml_out == yaml_out2 else 'MISMATCH'}")
 
 # ============================================================
@@ -222,9 +213,7 @@ for row in desc:
 
 # SHOW SEMANTIC MATERIALIZATIONS
 print("\nSHOW SEMANTIC MATERIALIZATIONS IN sales_view:")
-for row in con.execute(
-    "SHOW SEMANTIC MATERIALIZATIONS IN sales_view"
-).fetchall():
+for row in con.execute("SHOW SEMANTIC MATERIALIZATIONS IN sales_view").fetchall():
     print(f"  name={row[3]}, table={row[4]}, dims={row[5]}, mets={row[6]}")
 
 # Clean up
