@@ -37,5 +37,11 @@ jobs:
         with:
           enable-cache: true
 
+      # Catches reST mistakes the -W build renders wrong without a warning. Also a
+      # pre-commit hook; CI doesn't run prek, so it runs here too. Same version and
+      # checkers as .pre-commit-config.yaml. -i keeps it out of a local docs/.venv.
+      - name: Lint reST
+        run: uvx sphinx-lint@1.1.0 -i docs/.venv --enable default-role,triple-backticks docs
+
       - name: Build docs (warnings as errors)
         run: uv run --project docs sphinx-build -b html -W docs docs/_build/html
