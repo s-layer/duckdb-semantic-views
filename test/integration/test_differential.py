@@ -186,7 +186,8 @@ CREATE SEMANTIC VIEW diff_sv AS
 
 
 def reference_sql(dims: list[str], mets: list[str], where: str = "", having: str = "") -> str:
-    """Independent hand-written equivalent of the semantic_view() request.
+    """
+    Independent hand-written equivalent of the semantic_view() request.
     `where` and `having` are reference-SQL predicates (over `o`, and over the
     aggregates), added to the query as written."""
     select_items = [DIMS[d][1] for d in dims] + [METRICS[m] for m in mets]
@@ -411,7 +412,8 @@ def std_reference(
 
 
 def std_random_query(rng: random.Random) -> tuple[str, str | None, set[str]]:
-    """One random standard-form query and its reference: (sql, reference, features).
+    """
+    One random standard-form query and its reference: (sql, reference, features).
 
     The reference is None for a query that must be refused.
     """
@@ -533,7 +535,8 @@ def _is_num(v) -> bool:
 
 
 def normalize(rows: list[tuple]) -> list[tuple]:
-    """Sort rows with None-safe, numeric-type-agnostic keys so both result
+    """
+    Sort rows with None-safe, numeric-type-agnostic keys so both result
     sets compare positionally even if one side returns e.g. DECIMAL where
     the other returns DOUBLE for the same value."""
 
@@ -606,15 +609,15 @@ def seed_snapshots(conn) -> None:
 
 
 def semi_reference_sql(dims: list[str]) -> str:
-    """Independent reference for a NON ADDITIVE BY (snap_date) metric: the
+    """
+    Independent reference for a NON ADDITIVE BY (snap_date) metric: the
     default direction selects the LATEST snapshot (F-1, Snowflake semantics),
     so the reference is a MAX-date semi-join per group (NOT the engine's RANK
     formulation, so the two paths share no mechanism). NULL-safe group join via
     IS NOT DISTINCT FROM (tier contains NULLs)."""
     sel = ", ".join(f"{SEMI_DIMS[d]} AS g{i}" for i, d in enumerate(dims))
     base = (
-        "SELECT " + (sel + ", " if sel else "")
-        + "s.snap_date AS sd, s.balance AS bal "
+        "SELECT " + (sel + ", " if sel else "") + "s.snap_date AS sd, s.balance AS bal "
         "FROM snapshots s LEFT JOIN customers c ON s.customer_id = c.id"
     )
     if not dims:
@@ -780,9 +783,7 @@ def run_wildcard_section(conn) -> tuple[int, int]:
     # Bare `*` is a pinned rejection.
     total += 1
     try:
-        conn.execute(
-            "SELECT * FROM semantic_view('diff_sv', dimensions := ['*'])"
-        ).fetchall()
+        conn.execute("SELECT * FROM semantic_view('diff_sv', dimensions := ['*'])").fetchall()
         failures += 1
         print("FAIL bare-star wildcard: expected rejection, query succeeded")
     except Exception as exc:  # noqa: BLE001
@@ -837,22 +838,27 @@ def seed_role_playing(conn) -> None:
     # Cities collide (several airports per city) so GROUP BY city is non-trivial
     # and the departure vs arrival paths yield genuinely different totals.
     cities = [
-        "NYC", "NYC", "LON", "LON", "TYO", "SFO",
-        "SFO", "PAR", "BER", "SYD", "SYD", "DXB",
+        "NYC",
+        "NYC",
+        "LON",
+        "LON",
+        "TYO",
+        "SFO",
+        "SFO",
+        "PAR",
+        "BER",
+        "SYD",
+        "SYD",
+        "DXB",
     ]
     conn.executemany(
         "INSERT INTO rp_airports VALUES (?, ?)",
         [(i, cities[i]) for i in range(N_AIRPORTS)],
     )
-    conn.execute(
-        "CREATE TABLE rp_flights (id INTEGER PRIMARY KEY, dep_id INTEGER, arr_id INTEGER)"
-    )
+    conn.execute("CREATE TABLE rp_flights (id INTEGER PRIMARY KEY, dep_id INTEGER, arr_id INTEGER)")
     # FKs are always valid (non-NULL, in range), so the engine's INNER/LEFT
     # choice does not change results — the reference joins are unambiguous.
-    rows = [
-        (i, rng.randrange(N_AIRPORTS), rng.randrange(N_AIRPORTS))
-        for i in range(N_FLIGHTS)
-    ]
+    rows = [(i, rng.randrange(N_AIRPORTS), rng.randrange(N_AIRPORTS)) for i in range(N_FLIGHTS)]
     conn.executemany("INSERT INTO rp_flights VALUES (?, ?, ?)", rows)
 
 
@@ -998,10 +1004,7 @@ def run_harness() -> int:
         "CREATE TABLE line_items (id INTEGER PRIMARY KEY, order_id INTEGER, "
         "line_amount DECIMAL(10,2))"
     )
-    conn.execute(
-        "INSERT INTO line_items SELECT s.range, s.range % 500, 5.00 "
-        "FROM range(1500) s"
-    )
+    conn.execute("INSERT INTO line_items SELECT s.range, s.range % 500, 5.00 FROM range(1500) s")
     conn.execute(
         "CREATE SEMANTIC VIEW diff_mg AS "
         "TABLES (o AS orders PRIMARY KEY (id), li AS line_items PRIMARY KEY (id)) "
@@ -1076,9 +1079,7 @@ def run_harness() -> int:
         print(f"FAIL multi-grain: below-grain mismatch got={got[:5]} want={want[:5]}")
     # Base-grain metric alone must still prune the child join and match.
     got = normalize(
-        conn.execute(
-            "SELECT * FROM semantic_view('diff_mg', metrics := ['revenue'])"
-        ).fetchall()
+        conn.execute("SELECT * FROM semantic_view('diff_mg', metrics := ['revenue'])").fetchall()
     )
     want = normalize(conn.execute("SELECT SUM(amount) FROM orders").fetchall())
     if rows_equal(got, want):
@@ -1093,14 +1094,11 @@ def run_harness() -> int:
     # (Orders 500+ in the fixture have no line items.)
     total += 2
     got = normalize(
-        conn.execute(
-            "SELECT * FROM semantic_view('diff_mg', metrics := ['item_count'])"
-        ).fetchall()
+        conn.execute("SELECT * FROM semantic_view('diff_mg', metrics := ['item_count'])").fetchall()
     )
     want = normalize(
         conn.execute(
-            "SELECT COUNT(li.id) FROM orders o "
-            "LEFT JOIN line_items li ON li.order_id = o.id"
+            "SELECT COUNT(li.id) FROM orders o LEFT JOIN line_items li ON li.order_id = o.id"
         ).fetchall()
     )
     if rows_equal(got, want):
@@ -1143,8 +1141,10 @@ def run_harness() -> int:
     failures += f
 
     print()
-    print(f"Ran {total} dims×metrics combinations over {N_ORDERS} orders "
-          f"({N_CUSTOMERS} customers, {N_PRODUCTS} products, seed={SEED})")
+    print(
+        f"Ran {total} dims×metrics combinations over {N_ORDERS} orders "
+        f"({N_CUSTOMERS} customers, {N_PRODUCTS} products, seed={SEED})"
+    )
     if failures:
         print(f"FAILED: {failures}/{total} combinations mismatched")
         return 1

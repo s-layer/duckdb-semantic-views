@@ -164,9 +164,7 @@ def test_plain_create_from_yaml_file():
             )
 
             # Query end-to-end.
-            count = conn.execute(
-                "SELECT c FROM semantic_view('v', metrics := ['c'])"
-            ).fetchone()[0]
+            count = conn.execute("SELECT c FROM semantic_view('v', metrics := ['c'])").fetchone()[0]
             assert count == 3, f"got: {count}"
         finally:
             conn.close()
@@ -226,12 +224,8 @@ def test_if_not_exists_silent_noop():
             conn.execute(f"CREATE SEMANTIC VIEW v FROM YAML FILE '{y1}'")
             # IF NOT EXISTS with a different YAML must NOT replace the
             # existing definition.
-            conn.execute(
-                f"CREATE SEMANTIC VIEW IF NOT EXISTS v FROM YAML FILE '{y2}'"
-            )
-            count = conn.execute(
-                "SELECT c FROM semantic_view('v', metrics := ['c'])"
-            ).fetchone()[0]
+            conn.execute(f"CREATE SEMANTIC VIEW IF NOT EXISTS v FROM YAML FILE '{y2}'")
+            count = conn.execute("SELECT c FROM semantic_view('v', metrics := ['c'])").fetchone()[0]
             assert count == 3, f"old metric c should still work; got: {count}"
         finally:
             conn.close()
@@ -252,9 +246,7 @@ def test_nonexistent_file_surfaces_friendly_error():
         try:
             _setup_table(conn)
             try:
-                conn.execute(
-                    f"CREATE SEMANTIC VIEW v FROM YAML FILE '{bogus_path}'"
-                )
+                conn.execute(f"CREATE SEMANTIC VIEW v FROM YAML FILE '{bogus_path}'")
                 raise AssertionError("expected error -- file does not exist")
             except duckdb.Error as e:
                 assert "FROM YAML FILE failed" in str(e), (
@@ -280,9 +272,7 @@ def test_malformed_yaml_surfaces_parse_error():
         try:
             _setup_table(conn)
             try:
-                conn.execute(
-                    f"CREATE SEMANTIC VIEW v FROM YAML FILE '{bad_path}'"
-                )
+                conn.execute(f"CREATE SEMANTIC VIEW v FROM YAML FILE '{bad_path}'")
                 raise AssertionError("expected parse error")
             except duckdb.Error as e:
                 # The Rust FFI helper writes the message into the bind
@@ -313,20 +303,14 @@ def test_oversized_yaml_rejected_at_size_cap():
         try:
             _setup_table(conn)
             try:
-                conn.execute(
-                    f"CREATE SEMANTIC VIEW v FROM YAML FILE '{big_path}'"
-                )
+                conn.execute(f"CREATE SEMANTIC VIEW v FROM YAML FILE '{big_path}'")
                 raise AssertionError("expected size-cap error")
             except duckdb.Error as e:
                 msg = str(e)
                 # The Rust helper returns "...exceeds size limit ... byte cap"
                 # which the C++ side wraps with "FROM YAML FILE failed:".
-                assert "FROM YAML FILE failed" in msg, (
-                    f"expected wrap, got: {msg}"
-                )
-                assert "exceeds" in msg, (
-                    f"expected 'exceeds' from size-cap message, got: {msg}"
-                )
+                assert "FROM YAML FILE failed" in msg, f"expected wrap, got: {msg}"
+                assert "exceeds" in msg, f"expected 'exceeds' from size-cap message, got: {msg}"
         finally:
             conn.close()
 
@@ -384,9 +368,7 @@ def test_get_ddl_round_trip():
             conn.execute(f"CREATE SEMANTIC VIEW v FROM YAML FILE '{yaml_path}'")
             # get_ddl takes (kind, name) -- kind 'SEMANTIC VIEW' selects
             # the semantic-view definition; matches the SQL DDL surface.
-            ddl = conn.execute(
-                "SELECT get_ddl('SEMANTIC_VIEW', 'v')"
-            ).fetchone()[0]
+            ddl = conn.execute("SELECT get_ddl('SEMANTIC_VIEW', 'v')").fetchone()[0]
             assert isinstance(ddl, str) and len(ddl) > 0, f"DDL: {ddl!r}"
             assert "SEMANTIC VIEW" in ddl.upper(), f"DDL: {ddl}"
 
@@ -397,9 +379,7 @@ def test_get_ddl_round_trip():
             conn.execute(ddl)
 
             # Confirm the round-tripped view still works.
-            count = conn.execute(
-                "SELECT c FROM semantic_view('v', metrics := ['c'])"
-            ).fetchone()[0]
+            count = conn.execute("SELECT c FROM semantic_view('v', metrics := ['c'])").fetchone()[0]
             assert count == 3, f"got: {count}"
         finally:
             conn.close()
@@ -410,10 +390,20 @@ if __name__ == "__main__":
         run_test("test_plain_create_from_yaml_file", test_plain_create_from_yaml_file),
         run_test("test_or_replace_replaces_definition", test_or_replace_replaces_definition),
         run_test("test_if_not_exists_silent_noop", test_if_not_exists_silent_noop),
-        run_test("test_nonexistent_file_surfaces_friendly_error", test_nonexistent_file_surfaces_friendly_error),
-        run_test("test_malformed_yaml_surfaces_parse_error", test_malformed_yaml_surfaces_parse_error),
-        run_test("test_oversized_yaml_rejected_at_size_cap", test_oversized_yaml_rejected_at_size_cap),
-        run_test("test_begin_create_yaml_rollback_does_not_persist", test_begin_create_yaml_rollback_does_not_persist),
+        run_test(
+            "test_nonexistent_file_surfaces_friendly_error",
+            test_nonexistent_file_surfaces_friendly_error,
+        ),
+        run_test(
+            "test_malformed_yaml_surfaces_parse_error", test_malformed_yaml_surfaces_parse_error
+        ),
+        run_test(
+            "test_oversized_yaml_rejected_at_size_cap", test_oversized_yaml_rejected_at_size_cap
+        ),
+        run_test(
+            "test_begin_create_yaml_rollback_does_not_persist",
+            test_begin_create_yaml_rollback_does_not_persist,
+        ),
         run_test("test_get_ddl_round_trip", test_get_ddl_round_trip),
     ]
     passed = sum(results)

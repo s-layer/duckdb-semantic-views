@@ -19,8 +19,10 @@ and from v0.10.0 the column was empty.)
 
 Requires a debug build: just build
 """
+
 import duckdb
 import os
+import shutil
 import tempfile
 
 tmpdir = tempfile.mkdtemp()
@@ -100,5 +102,4 @@ for row in con.execute("SHOW SEMANTIC METRICS IN sales").fetchall():
 con.close()
 
 # Cleanup
-import shutil
 shutil.rmtree(tmpdir)

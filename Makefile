@@ -260,4 +260,3 @@ test_extension_release_internal: patch-runner prepare_test_list
 	@echo "Running RELEASE tests.."
 	@$(TEST_RUNNER_FILE_LIST_RELEASE)
 	@echo "$$(wc -l < $(EFFECTIVE_TEST_LIST) | tr -d ' ') test files passed (single process)$(if $(filter 1,$(SV_OFFLINE_EXTENSIONS)), -- $(words $(OFFLINE_EXTENSION_TESTS)) SKIPPED offline (SV_OFFLINE_EXTENSIONS=1),)"
-

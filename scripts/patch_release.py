@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Cut a patch release that only carries a DuckDB bump, for `PatchRelease.yml`.
+"""
+Cut a patch release that only carries a DuckDB bump, for `PatchRelease.yml`.
 
 When DuckDB ships a release the last tag doesn't compile against, the community
 registry has no build of the extension for it until we publish one. `main` usually
@@ -11,9 +12,9 @@ Usage (run inside the checkout):
     patch_release.py plan <commit>...
         Print a JSON plan for cherry-picking <commit>... (main commits, oldest first)
         onto the last release: `skip` (a reason, or null), `blocked` (true when the
-        skip needs a person: a stale release branch holds untagged commits), `tag` (the release the line
-        was cut from), `branch`, `base` (the branch's tip if it exists on origin and
-        holds the tag, else the tag), `remote` (the branch's tip on origin, or "",
+        skip needs a person: a stale release branch holds untagged commits), `tag` (the
+        release the line was cut from), `branch`, `base` (the branch's tip if it exists on
+        origin and holds the tag, else the tag), `remote` (the branch's tip on origin, or "",
         for the push's lease), `restarted` (true when a stale branch is restarted
         from the tag), `version` (the patch to cut), `pin` (DuckDB pin of the last commit)
         and `base_pin`. It skips when the commits don't raise the pin above the base's.
@@ -114,7 +115,9 @@ def plan(commits: list[str]) -> dict:
 def apply(base: str, branch: str, pin: str, commits: list[str]) -> None:
     git("checkout", "-q", "-B", branch, base)
     for c in commits:
-        out = subprocess.run(["git", "cherry-pick", "--no-commit", c], capture_output=True, text=True)
+        out = subprocess.run(
+            ["git", "cherry-pick", "--no-commit", c], capture_output=True, text=True
+        )
         conflicts = [
             f for f in git("diff", "--name-only", "--diff-filter=U").split() if f != CHANGELOG
         ]
@@ -140,7 +143,7 @@ def apply(base: str, branch: str, pin: str, commits: list[str]) -> None:
 
 def section(lines: list[str], version: str) -> list[str]:
     head = f"## [{version}]"
-    start = next((i for i, l in enumerate(lines) if l.startswith(head)), None)
+    start = next((i for i, ln in enumerate(lines) if ln.startswith(head)), None)
     if start is None:
         sys.exit(f"no '{head}' section in the release changelog")
     end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## [")), len(lines))
@@ -151,23 +154,23 @@ def section(lines: list[str], version: str) -> list[str]:
 
 
 def drop_bullet(block: list[str], bullet: str) -> list[str]:
-    block = [l for l in block if l.strip() != bullet]
+    block = [ln for ln in block if ln.strip() != bullet]
     # Drop ### headings left empty, then restore the placeholder if nothing remains.
     out: list[str] = []
-    for i, l in enumerate(block):
-        if l.startswith("### "):
+    for i, ln in enumerate(block):
+        if ln.startswith("### "):
             nxt = next((x for x in block[i + 1 :] if x.strip()), "")
             if not nxt or nxt.startswith("### "):
                 continue
-        out.append(l)
-    if not any(l.strip() for l in out):
+        out.append(ln)
+    if not any(ln.strip() for ln in out):
         return ["", PLACEHOLDER, ""]
     # One blank line between blocks, and around the whole.
     tidy: list[str] = []
-    for l in out:
-        if not l.strip() and (not tidy or not tidy[-1].strip()):
+    for ln in out:
+        if not ln.strip() and (not tidy or not tidy[-1].strip()):
             continue
-        tidy.append(l)
+        tidy.append(ln)
     while tidy and not tidy[-1].strip():
         tidy.pop()
     return [""] + tidy + [""]
@@ -176,14 +179,14 @@ def drop_bullet(block: list[str], bullet: str) -> list[str]:
 def backport(version: str, release_changelog: str, release_description: str, pin: str) -> None:
     rel = section(open(release_changelog, encoding="utf-8").read().split("\n"), version)
     lines = open(CHANGELOG, encoding="utf-8").read().split("\n")
-    if any(l.startswith(f"## [{version}]") for l in lines):
+    if any(ln.startswith(f"## [{version}]") for ln in lines):
         sys.exit(f"main's CHANGELOG already has a [{version}] section")
-    start = next(i for i, l in enumerate(lines) if l.strip() == "## [Unreleased]")
+    start = next(i for i, ln in enumerate(lines) if ln.strip() == "## [Unreleased]")
     end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## [")), len(lines))
     unreleased = drop_bullet(lines[start + 1 : end], f"- DuckDB version pin bumped to `{pin}`.")
     lines = lines[: start + 1] + unreleased + rel + [""] + lines[end:]
 
-    ur = next(i for i, l in enumerate(lines) if l.startswith("[Unreleased]:"))
+    ur = next(i for i, ln in enumerate(lines) if ln.startswith("[Unreleased]:"))
     m = re.match(r"\[Unreleased\]:\s*(\S+?)/compare/", lines[ur])
     if not m:
         sys.exit(f"unexpected [Unreleased] link format: {lines[ur]!r}")

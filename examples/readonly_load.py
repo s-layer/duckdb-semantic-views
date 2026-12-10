@@ -62,7 +62,8 @@ def list_views(con) -> list[str]:
 
 
 def bootstrap_in_subprocess(db_path: str) -> None:
-    """Open writable, install + load the extension, define a view, close.
+    """
+    Open writable, install + load the extension, define a view, close.
 
     Run in a subprocess so the in-process DBConfig (which holds the
     extension's catalog connection) is reclaimed at exit and we can

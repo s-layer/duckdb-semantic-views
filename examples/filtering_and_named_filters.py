@@ -19,6 +19,7 @@ query parameter:
 Each section prints both formulations where they differ, so the distinction is
 visible rather than asserted.
 """
+
 from decimal import Decimal
 
 import duckdb

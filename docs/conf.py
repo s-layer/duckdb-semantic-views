@@ -76,7 +76,9 @@ html_theme_options = {
                 {
                     "title": "Defining Members",
                     "url": "how-to/defining-members",
-                    "summary": "Facts, derived metrics, dimension references, shared names, annotations",
+                    "summary": (
+                        "Facts, derived metrics, dimension references, shared names, annotations"
+                    ),
                 },
                 {
                     "title": "Advanced Metrics",
@@ -107,7 +109,10 @@ html_theme_options = {
                 {
                     "title": "Metric Grain",
                     "url": "explanation/metric-grain",
-                    "summary": "Why each metric aggregates at its own grain and how multi-grain queries are assembled",
+                    "summary": (
+                        "Why each metric aggregates at its own grain"
+                        " and how multi-grain queries are assembled"
+                    ),
                 },
                 {
                     "title": "Snowflake Comparison",
@@ -122,7 +127,10 @@ html_theme_options = {
                 {
                     "title": "Transactional DDL and Limitations",
                     "url": "explanation/transactional-ddl-and-limitations",
-                    "summary": "How DDL participates in transactions, plus read-only and concurrency caveats",
+                    "summary": (
+                        "How DDL participates in transactions,"
+                        " plus read-only and concurrency caveats"
+                    ),
                 },
             ],
         },
@@ -131,7 +139,7 @@ html_theme_options = {
     ],
 }
 html_css_files = [
-    'css/s-layer.css',
+    "css/s-layer.css",
 ]
 
 html_static_path = ["_static"]

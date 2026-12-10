@@ -13,3 +13,10 @@ set -e
 # default-features `cargo clippy -- -D warnings` as the authoritative gate.
 cargo fmt --check
 SV_SKIP_CPP_BUILD=1 cargo clippy --no-default-features --features extension -- -D warnings
+
+# The hooks in .pre-commit-config.yaml (whitespace, ruff, sphinx-lint). cargo-husky
+# owns .git/hooks/pre-commit, so they don't run on commit unless called from here.
+# Skipped where prek isn't installed; DocsCheck runs them in CI either way.
+if command -v prek >/dev/null 2>&1; then
+    prek run
+fi

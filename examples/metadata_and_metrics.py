@@ -16,6 +16,7 @@ Demonstrates v0.6.0 features:
   - Window function metrics (PARTITION BY EXCLUDING)
   - SHOW TERSE / SHOW COLUMNS / IN SCHEMA scope filtering
 """
+
 import duckdb
 
 con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
@@ -260,7 +261,7 @@ rows = con.execute("DESCRIBE SEMANTIC VIEW banking").fetchall()
 # Show metadata-related properties
 for row in rows:
     # columns: object_kind, object_name, parent_entity, property, property_value
-    if row[3] in ('COMMENT', 'SYNONYMS', 'ACCESS_MODIFIER'):
+    if row[3] in ("COMMENT", "SYNONYMS", "ACCESS_MODIFIER"):
         print(f"  {row[0] or 'VIEW'} {row[1] or 'banking'}: {row[3]} = {row[4]}")
 
 print("\n=== Done ===")

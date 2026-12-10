@@ -72,7 +72,8 @@ def make_connection():
 
 
 def extract_caret_position(error_text: str):
-    """Extract the caret (^) column position from DuckDB error output.
+    """
+    Extract the caret (^) column position from DuckDB error output.
 
     DuckDB renders errors as:
         Parser Error: {message}
@@ -107,12 +108,12 @@ def run_test(name, test_fn):
         print("  RESULT: PASS")
         return True
     except AssertionError as e:
-        print(f"  RESULT: FAIL (assertion)")
+        print("  RESULT: FAIL (assertion)")
         print(f"  ERROR: {e}")
         traceback.print_exc()
         return False
     except Exception as e:
-        print(f"  RESULT: FAIL (unexpected exception)")
+        print("  RESULT: FAIL (unexpected exception)")
         print(f"  ERROR: {e}")
         traceback.print_exc()
         return False
@@ -121,6 +122,7 @@ def run_test(name, test_fn):
 # ---------------------------------------------------------------------------
 # Test 1: Structural error -- missing '(' after clause keyword (ERR-02)
 # ---------------------------------------------------------------------------
+
 
 def test_caret_missing_paren():
     """B1: Validation error for missing '(' reaches the caller with caret."""
@@ -161,6 +163,7 @@ def test_caret_missing_paren():
 # Test 2: Clause-level error -- typo in AS-body keyword (ERR-01)
 # ---------------------------------------------------------------------------
 
+
 def test_caret_clause_typo():
     """B2: Misspelled clause keyword 'TBLES' surfaces with caret on TBLES."""
     conn = make_connection()
@@ -171,9 +174,7 @@ def test_caret_clause_typo():
             assert False, "Expected exception"
         except Exception as e:
             error_text = str(e)
-            assert "TABLES" in error_text, (
-                f"Expected suggestion for 'TABLES' but got: {error_text}"
-            )
+            assert "TABLES" in error_text, f"Expected suggestion for 'TABLES' but got: {error_text}"
             print(f"  Error: {error_text.splitlines()[0]} -- correct")
             caret_col = extract_caret_position(error_text)
             assert caret_col is not None, (
@@ -193,6 +194,7 @@ def test_caret_clause_typo():
 # ---------------------------------------------------------------------------
 # Test 3: Near-miss prefix error (ERR-03)
 # ---------------------------------------------------------------------------
+
 
 def test_caret_near_miss():
     """B3: Misspelt prefix 'CRETAE' gets DuckDB's syntax error with caret on column 0."""
@@ -214,8 +216,7 @@ def test_caret_near_miss():
             )
             # The caret underlines CRETAE, the first token.
             assert caret_col == 0, (
-                f"caret_col should be 0 (start of CRETAE), got {caret_col}; "
-                f"error={error_text!r}"
+                f"caret_col should be 0 (start of CRETAE), got {caret_col}; error={error_text!r}"
             )
             print(f"  caret_col = {caret_col} (start of input)")
     finally:
@@ -230,8 +231,10 @@ def test_caret_near_miss():
 # pre-Phase-62 these tests printed SKIP markers because the synthesised
 # SELECT error('...') workaround stripped caret rendering.
 
+
 def test_caret_multiline_typo():
-    """B4: caret column for multi-line CREATE — DuckDB renders LINE N (not LINE 1).
+    """
+    B4: caret column for multi-line CREATE — DuckDB renders LINE N (not LINE 1).
 
     Setup needs `orders` table to exist for validate to reach line 3; for
     THIS query the validator hits 'TABLES (t)' missing 'AS' on line 2 first.
@@ -242,11 +245,7 @@ def test_caret_multiline_typo():
         # Use a query whose error is unambiguously multi-line. Validator reports
         # the first error encountered — for our walker that's the missing 'AS'
         # on line 2. DuckDB then renders "LINE 2: TABLES (t)" with caret.
-        query = (
-            "CREATE SEMANTIC VIEW v AS\n"
-            "TABLES (t)\n"
-            "DIMENSIONS (x)"
-        )
+        query = "CREATE SEMANTIC VIEW v AS\nTABLES (t)\nDIMENSIONS (x)"
         try:
             conn.execute(query)
             assert False, "Expected exception"
@@ -255,8 +254,7 @@ def test_caret_multiline_typo():
             print(f"  Error captured: {error_text.splitlines()[0]}")
             # DuckDB MUST render a "LINE N:" prefix even for multi-line input.
             assert "LINE" in error_text, (
-                f"multi-line error should contain 'LINE N:' marker. "
-                f"error={error_text!r}"
+                f"multi-line error should contain 'LINE N:' marker. error={error_text!r}"
             )
             caret_col = extract_caret_position(error_text)
             assert caret_col is not None, (
@@ -272,7 +270,8 @@ def test_caret_multiline_typo():
 
 
 def test_caret_unicode_prefix():
-    """B5: caret column with multibyte UTF-8 identifier before the typo.
+    """
+    B5: caret column with multibyte UTF-8 identifier before the typo.
 
     Contract pinned by Phase 62: ParseError::position is a BYTE offset
     into the user input. DuckDB's ParserException::SyntaxError uses that
@@ -337,9 +336,7 @@ def test_caret_alter_typo():
         # Set up a view to ALTER. The RENAM typo is a syntax error, so it
         # surfaces whether or not the view exists. We still create one for
         # completeness.
-        conn.execute(
-            "CREATE TABLE orders (id INTEGER PRIMARY KEY, amount DECIMAL(10,2))"
-        )
+        conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, amount DECIMAL(10,2))")
         conn.execute(
             "CREATE SEMANTIC VIEW v AS "
             "TABLES (t AS orders PRIMARY KEY (id)) "
@@ -359,8 +356,7 @@ def test_caret_alter_typo():
             )
             caret_col = extract_caret_position(error_text)
             assert caret_col is not None, (
-                f"Phase 62 contract: caret column must be reported. "
-                f"error={error_text!r}"
+                f"Phase 62 contract: caret column must be reported. error={error_text!r}"
             )
             # The caret underlines RENAM, where the ALTER stops matching.
             renam_start = query.index("RENAM")  # 22
@@ -389,14 +385,12 @@ def test_caret_drop_missing_name():
             )
             caret_col = extract_caret_position(error_text)
             assert caret_col is not None, (
-                f"Phase 62 contract: caret column must be reported. "
-                f"error={error_text!r}"
+                f"Phase 62 contract: caret column must be reported. error={error_text!r}"
             )
             # The caret is on the `;` where the name belongs.
             prefix_end = len("DROP SEMANTIC VIEW")
             assert caret_col == prefix_end, (
-                f"caret_col {caret_col} should be {prefix_end} (the ';'); "
-                f"error={error_text!r}"
+                f"caret_col {caret_col} should be {prefix_end} (the ';'); error={error_text!r}"
             )
             print(f"  caret_col = {caret_col} (the ';')")
     finally:
@@ -472,10 +466,14 @@ ALL_TESTS = [
     ("test_caret_unicode_prefix", test_caret_unicode_prefix),
     ("test_caret_alter_typo", test_caret_alter_typo),
     ("test_caret_drop_missing_name", test_caret_drop_missing_name),
-    ("test_create_bind_error_binder_no_internal_caret",
-     test_create_bind_error_binder_no_internal_caret),
-    ("test_create_bind_error_parser_no_internal_caret",
-     test_create_bind_error_parser_no_internal_caret),
+    (
+        "test_create_bind_error_binder_no_internal_caret",
+        test_create_bind_error_binder_no_internal_caret,
+    ),
+    (
+        "test_create_bind_error_parser_no_internal_caret",
+        test_create_bind_error_parser_no_internal_caret,
+    ),
 ]
 
 

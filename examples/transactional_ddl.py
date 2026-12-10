@@ -140,10 +140,7 @@ def adbc_demo() -> None:
                     "CREATE TABLE orders (id INTEGER PRIMARY KEY, "
                     "region VARCHAR, amount DECIMAL(10,2))"
                 )
-                cur.execute(
-                    "INSERT INTO orders VALUES "
-                    "(1, 'US', 100.00), (2, 'EU', 200.00)"
-                )
+                cur.execute("INSERT INTO orders VALUES (1, 'US', 100.00), (2, 'EU', 200.00)")
             conn.commit()
 
             print("Before:        ", adbc_list_views(conn))

@@ -78,11 +78,12 @@ def components_installed(rustup: str, channel: str, components: list[str]) -> bo
         return False
     # Installed components are listed with the host suffix (`clippy-x86_64-…`).
     lines = have.stdout.split()
-    return all(any(l == c or l.startswith(c + "-") for l in lines) for c in components)
+    return all(any(ln == c or ln.startswith(c + "-") for ln in lines) for c in components)
 
 
 def overridden(rustup: str, root: Path) -> str | None:
-    """The toolchain a `rustup override` sets for `root` itself, if any.
+    """
+    The toolchain a `rustup override` sets for `root` itself, if any.
 
     rustup walks up from the working directory and, in each directory, takes
     an override before a toolchain file. `root` holds rust-toolchain.toml, so

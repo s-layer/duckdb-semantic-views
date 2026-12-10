@@ -24,8 +24,8 @@ the extension persisted DDL on its own auto-commit ``persist_conn`` /
 ``rollback()`` would still find the view in the catalog after rollback.
 
 Since v0.8.0 DDL lowers to native SQL that runs on the caller's connection
-(through the grammar productions since Phase 3 of the PEG epic), so commit/rollback honour the transaction
-boundary.
+(through the grammar productions since Phase 3 of the PEG epic), so commit/rollback
+honour the transaction boundary.
 
 This test exercises:
     1. CREATE inline AS-body, then rollback() — view absent
@@ -190,9 +190,7 @@ def run_tests() -> int:
                 conn.rollback()
                 failed += 1
 
-            create_yaml = (
-                f"CREATE SEMANTIC VIEW adbc_yaml FROM YAML FILE '{yaml_path}'"
-            )
+            create_yaml = f"CREATE SEMANTIC VIEW adbc_yaml FROM YAML FILE '{yaml_path}'"
 
             # ---- Test 3: CREATE FROM YAML FILE + rollback ----
             print("Test 3: CREATE FROM YAML FILE + rollback() — view must not persist")
@@ -233,9 +231,7 @@ def run_tests() -> int:
             # ---- Test 5: ALTER RENAME + rollback ----
             print("Test 5: ALTER RENAME + rollback() — original name must remain")
             try:
-                _execute(
-                    conn, "ALTER SEMANTIC VIEW adbc_inline RENAME TO adbc_renamed"
-                )
+                _execute(conn, "ALTER SEMANTIC VIEW adbc_inline RENAME TO adbc_renamed")
                 conn.rollback()
                 src = _scalar(
                     conn,

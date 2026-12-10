@@ -12,6 +12,7 @@ Demonstrates v0.5.4 features closing the gap with Snowflake's semantic view DDL:
   - SHOW SEMANTIC DIMENSIONS / METRICS / FACTS with LIKE, STARTS WITH, LIMIT
   - SHOW SEMANTIC DIMENSIONS IN view FOR METRIC (fan-trap-aware filtering)
 """
+
 import duckdb
 
 con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
@@ -215,9 +216,7 @@ CREATE SEMANTIC VIEW fan_demo AS
 # be grouped by. For li.revenue (source: line_items), traversing li->o is
 # MANY TO ONE, so o.region is available.
 print("\nDimensions for 'revenue' (from line_items):")
-revenue_dims = con.execute(
-    "SHOW SEMANTIC DIMENSIONS IN fan_demo FOR METRIC revenue"
-).fetchall()
+revenue_dims = con.execute("SHOW SEMANTIC DIMENSIONS IN fan_demo FOR METRIC revenue").fetchall()
 for row in revenue_dims:
     print(f"  {row}")
 assert {r[1] for r in revenue_dims} == {"region", "category"}, revenue_dims
@@ -226,9 +225,7 @@ assert {r[1] for r in revenue_dims} == {"region", "category"}, revenue_dims
 # query is still answered, with each order counted once per category (as in
 # Snowflake), so li.category is listed too.
 print("\nDimensions for 'order_count' (from orders):")
-count_dims = con.execute(
-    "SHOW SEMANTIC DIMENSIONS IN fan_demo FOR METRIC order_count"
-).fetchall()
+count_dims = con.execute("SHOW SEMANTIC DIMENSIONS IN fan_demo FOR METRIC order_count").fetchall()
 for row in count_dims:
     print(f"  {row}")
 assert {r[1] for r in count_dims} == {"region", "category"}, count_dims

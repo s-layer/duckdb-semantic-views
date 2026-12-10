@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Decide where in description.yml a release goes for the community-extensions registry.
+"""
+Decide where in description.yml a release goes for the community-extensions registry.
 
 The registry builds every extension against one default DuckDB (`DUCKDB_LATEST_STABLE`
 in its `.github/workflows/build.yml`), reading the descriptor's `repo.ref`. It also
@@ -53,13 +54,17 @@ import sys
 # `DUCKDB_VERSION: ${{ inputs.duckdb_version || 'v1.5.6' }}` or a bare
 # `DUCKDB_VERSION: v1.5.6` (the layout through v1.5.6).
 LATEST_STABLE = re.compile(r"^[ \t]*DUCKDB_LATEST_STABLE:\s*['\"]?([^'\"\s]+)", re.M)
-VERSION_DEFAULT = re.compile(r"^[ \t]*DUCKDB_VERSION:\s*(?:\$\{\{.*\|\|\s*)?['\"]?([^'\"\s}]+)", re.M)
+VERSION_DEFAULT = re.compile(
+    r"^[ \t]*DUCKDB_VERSION:\s*(?:\$\{\{.*\|\|\s*)?['\"]?([^'\"\s}]+)", re.M
+)
 # A job's `duckdb_version:` / `duckdb_tag:` in its `with:` block, as an
 # `${{ inputs.x || '<default>' }}` expression or a plain value. The build job's
 # `duckdb_tag` is the release label a default *commit* is built under
 # (extension-ci-tools tags its clone with it), so a pin naming that label is the
 # registry's default build.
-JOB_VERSION = re.compile(r"^[ \t]*duckdb_version:[ \t]*(?:\$\{\{.*\|\|\s*)?['\"]?([^'\"\s}]+)", re.M)
+JOB_VERSION = re.compile(
+    r"^[ \t]*duckdb_version:[ \t]*(?:\$\{\{.*\|\|\s*)?['\"]?([^'\"\s}]+)", re.M
+)
 JOB_TAG = re.compile(r"^[ \t]*duckdb_tag:[ \t]*(?:\$\{\{.*\|\|\s*)?['\"]?([^'\"\s}]+)", re.M)
 # The first key under `jobs:`, whose indentation is that of every job key.
 FIRST_JOB = re.compile(r"^jobs:[ \t]*\n(?:[ \t]*(?:#.*)?\n)*([ \t]+)[A-Za-z0-9_-]+:", re.M)

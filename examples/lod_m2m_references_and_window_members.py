@@ -77,7 +77,8 @@ DIMENSIONS (
 METRICS (
     orders.total_revenue    AS SUM(amount),
     avg_orders_per_customer AS AVG(orders_per_customer),
-    avg_customer_revenue    AS AVG(SUM(orders.order_amount) INCLUDE DIMENSIONS (customers.customer_id)),
+    avg_customer_revenue    AS AVG(SUM(orders.order_amount)
+                               INCLUDE DIMENSIONS (customers.customer_id)),
     pct_of_region_revenue   AS SUM(orders.order_amount)
                                / AVG(SUM(orders.order_amount) EXCLUDE DIMENSIONS (orders.category))
 )
@@ -85,7 +86,8 @@ METRICS (
 
 rel = show(
     "The unnamed relationship's generated name",
-    "SELECT DISTINCT object_name FROM (DESCRIBE SEMANTIC VIEW sales) WHERE object_kind = 'RELATIONSHIP'",
+    "SELECT DISTINCT object_name FROM (DESCRIBE SEMANTIC VIEW sales)"
+    " WHERE object_kind = 'RELATIONSHIP'",
 )
 assert len(rel) == 1 and rel[0][0].startswith("SYS_RELATIONSHIP_"), rel
 
@@ -146,7 +148,8 @@ assert by_channel == [
 
 web = show(
     "Filtered on the channel, each order counted once",
-    "SELECT * FROM SEMANTIC_VIEW(promo_sales METRICS o.revenue, o.order_count WHERE p.channel = 'Web')",
+    "SELECT * FROM SEMANTIC_VIEW(promo_sales METRICS o.revenue, o.order_count"
+    " WHERE p.channel = 'Web')",
 )
 assert web == [(Decimal("200.00"), 3)], web
 
@@ -226,7 +229,8 @@ assert top2 == [(Decimal("120.00"),)], top2
 
 cat = show(
     "A metric over a window fact, filtered to category B",
-    "SELECT * FROM SEMANTIC_VIEW(ranked_sales METRICS sales.max_cat_rev WHERE sales.category = 'B')",
+    "SELECT * FROM SEMANTIC_VIEW(ranked_sales METRICS sales.max_cat_rev"
+    " WHERE sales.category = 'B')",
 )
 assert cat == [(Decimal("40.00"),)], cat
 

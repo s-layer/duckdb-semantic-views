@@ -190,7 +190,8 @@ def scenario_reserved_word_name():
         con.execute("CREATE TABLE t (id INTEGER, r VARCHAR)")
         unquoted = error_of(
             con,
-            "CREATE SEMANTIC VIEW select AS TABLES (t AS t PRIMARY KEY (id)) DIMENSIONS (t.r AS t.r)",
+            "CREATE SEMANTIC VIEW select AS TABLES (t AS t PRIMARY KEY (id))"
+            " DIMENSIONS (t.r AS t.r)",
         )
         con.execute(
             'CREATE SEMANTIC VIEW "select" AS TABLES (t AS t PRIMARY KEY (id)) '

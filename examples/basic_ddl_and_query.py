@@ -6,6 +6,7 @@
 """
 uv run _notes/demo.py
 """
+
 import duckdb
 
 con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
@@ -104,11 +105,13 @@ for row in con.execute("""
 
 # 5. Grand total (metrics only, no dimensions)
 print("\n=== Grand total ===")
-print(con.execute("""
+print(
+    con.execute("""
     SELECT * FROM semantic_view('shop',
         metrics := ['revenue', 'order_count']
     )
-""").fetchone())
+""").fetchone()
+)
 
 # 6. See the generated SQL
 print("\n=== Explain (customer + revenue) ===")

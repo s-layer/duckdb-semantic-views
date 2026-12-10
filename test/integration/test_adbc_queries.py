@@ -114,7 +114,8 @@ def _bootstrap_extension(conn, extension_path: Path) -> None:
 
 
 def test_main_path_default_schema(extension_path: Path, ext_dir: str, tmp_path: Path) -> None:
-    """Scenario 1 — main expand path, default schema (memory.main). ACTIVE.
+    """
+    Scenario 1 — main expand path, default schema (memory.main). ACTIVE.
 
     Baseline: a semantic view created in memory.main referencing a base table
     in memory.main. Both qualified and unqualified emission resolve here, so
@@ -128,8 +129,7 @@ def test_main_path_default_schema(extension_path: Path, ext_dir: str, tmp_path: 
 
         _execute(
             conn,
-            "CREATE TABLE orders (id INTEGER PRIMARY KEY, "
-            "region VARCHAR, amount DECIMAL(10,2))",
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, region VARCHAR, amount DECIMAL(10,2))",
         )
         _execute(
             conn,
@@ -157,7 +157,8 @@ def test_main_path_default_schema(extension_path: Path, ext_dir: str, tmp_path: 
 
 
 def test_main_path_non_default_schema(extension_path: Path, ext_dir: str, tmp_path: Path) -> None:
-    """Scenario 2 — main expand path, non-default schema base table. ACTIVE.
+    """
+    Scenario 2 — main expand path, non-default schema base table. ACTIVE.
 
     The base table lives in ``staging`` rather than ``main``. The main expand
     path was wired to ``qualify_and_quote_table_ref`` by Phase 64
@@ -171,8 +172,7 @@ def test_main_path_non_default_schema(extension_path: Path, ext_dir: str, tmp_pa
         _execute(conn, "CREATE SCHEMA staging")
         _execute(
             conn,
-            "CREATE TABLE staging.t (id INTEGER PRIMARY KEY, "
-            "region VARCHAR, amount DECIMAL(10,2))",
+            "CREATE TABLE staging.t (id INTEGER PRIMARY KEY, region VARCHAR, amount DECIMAL(10,2))",
         )
         _execute(
             conn,
@@ -200,7 +200,8 @@ def test_main_path_non_default_schema(extension_path: Path, ext_dir: str, tmp_pa
 
 
 def test_facts_non_default_schema(extension_path: Path, ext_dir: str, tmp_path: Path) -> None:
-    """Scenario 3 — FACTS path, non-default schema base table. ACTIVE.
+    """
+    Scenario 3 — FACTS path, non-default schema base table. ACTIVE.
 
     Regression guard for ``src/expand/sql_gen.rs:181, 224, 244`` (fact-query
     path). After the Phase 66 migration these sites use
@@ -236,16 +237,18 @@ def test_facts_non_default_schema(extension_path: Path, ext_dir: str, tmp_path: 
 
         rows = _scalar(
             conn,
-            "SELECT COUNT(*) FROM semantic_view('staging_view', "
-            "facts := ['region', 'net_amount'])",
+            "SELECT COUNT(*) FROM semantic_view('staging_view', facts := ['region', 'net_amount'])",
         )
         assert rows == 2, f"expected 2 rows, got {rows}"
     finally:
         conn.close()
 
 
-def test_semi_additive_non_default_schema(extension_path: Path, ext_dir: str, tmp_path: Path) -> None:
-    """Scenario 4 — semi-additive metric, non-default schema base table. ACTIVE.
+def test_semi_additive_non_default_schema(
+    extension_path: Path, ext_dir: str, tmp_path: Path
+) -> None:
+    """
+    Scenario 4 — semi-additive metric, non-default schema base table. ACTIVE.
 
     Regression guard for ``src/expand/semi_additive.rs:195, 220, 238``.
     A ``MIN_BY(qty, snapshot_date)`` semi-additive metric emits inner
@@ -297,7 +300,8 @@ def test_semi_additive_non_default_schema(extension_path: Path, ext_dir: str, tm
 
 
 def test_window_non_default_schema(extension_path: Path, ext_dir: str, tmp_path: Path) -> None:
-    """Scenario 5 — window metric, non-default schema base table. ACTIVE.
+    """
+    Scenario 5 — window metric, non-default schema base table. ACTIVE.
 
     Regression guard for ``src/expand/window.rs:156, 181, 199``. Window-metric
     inner CTEs use ``qualify_and_quote_table_ref`` post-migration; a regression
@@ -332,7 +336,9 @@ def test_window_non_default_schema(extension_path: Path, ext_dir: str, tmp_path:
               DIMENSIONS (e.user_id AS e.user_id, e.event_time AS e.event_time)
               METRICS (
                 PRIVATE e.total_amount AS SUM(e.amount),
-                e.running_avg AS AVG(total_amount) OVER (PARTITION BY EXCLUDING event_time ORDER BY event_time ASC NULLS LAST)
+                e.running_avg AS AVG(total_amount) OVER (
+                    PARTITION BY EXCLUDING event_time ORDER BY event_time ASC NULLS LAST
+                )
               )
 """,
         )
@@ -353,7 +359,8 @@ def test_window_non_default_schema(extension_path: Path, ext_dir: str, tmp_path:
 def test_materialization_routing_non_default_schema_target(
     extension_path: Path, ext_dir: str, tmp_path: Path
 ) -> None:
-    """Scenario 6 — materialization routing to non-default-schema target. ACTIVE.
+    """
+    Scenario 6 — materialization routing to non-default-schema target. ACTIVE.
 
     Regression guard for ``src/expand/materialization.rs:157``. The
     materialization's ``target_table => 'agg.daily_revenue'`` is emitted
@@ -385,8 +392,7 @@ def test_materialization_routing_non_default_schema_target(
         _execute(conn, "CREATE SCHEMA agg")
         _execute(
             conn,
-            "CREATE TABLE agg.daily_revenue ("
-            "region VARCHAR, total DECIMAL(18,2))",
+            "CREATE TABLE agg.daily_revenue (region VARCHAR, total DECIMAL(18,2))",
         )
         # Seed sentinel values that could NEVER arise from raw expansion
         # over `sales` (where SUM(amount) GROUP BY region would yield
@@ -441,7 +447,8 @@ def test_materialization_routing_non_default_schema_target(
 
 
 def test_attach_facts_path(extension_path: Path, ext_dir: str, tmp_path: Path) -> None:
-    """Scenario 7 — multi-DB ATTACH + FACTS metric on attached DB table. ACTIVE.
+    """
+    Scenario 7 — multi-DB ATTACH + FACTS metric on attached DB table. ACTIVE.
 
     Regression guard for the cross-catalog interaction with the FACTS path
     (``sql_gen.rs:181, 224, 244``). The other DB is pre-created via a side
@@ -466,17 +473,13 @@ def test_attach_facts_path(extension_path: Path, ext_dir: str, tmp_path: Path) -
     other_db_path = str(tmp_path / "other.duckdb")
 
     # Pre-create the attached DB outside the ADBC session
-    import duckdb
 
     side = duckdb.connect(other_db_path)
     try:
         side.execute(
-            "CREATE TABLE sales (id INTEGER PRIMARY KEY, "
-            "region VARCHAR, amount DECIMAL(10,2))"
+            "CREATE TABLE sales (id INTEGER PRIMARY KEY, region VARCHAR, amount DECIMAL(10,2))"
         )
-        side.execute(
-            "INSERT INTO sales VALUES (1, 'US', 100.00), (2, 'EU', 200.00)"
-        )
+        side.execute("INSERT INTO sales VALUES (1, 'US', 100.00), (2, 'EU', 200.00)")
     finally:
         side.close()
 
