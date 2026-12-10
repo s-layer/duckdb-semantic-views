@@ -37,11 +37,30 @@ jobs:
         with:
           enable-cache: true
 
-      # Catches reST mistakes the -W build renders wrong without a warning. Also a
-      # pre-commit hook; CI doesn't run prek, so it runs here too. Same version and
-      # checkers as .pre-commit-config.yaml. -i keeps it out of a local docs/.venv.
-      - name: Lint reST
-        run: uvx sphinx-lint@1.1.0 -i docs/.venv --enable default-role,triple-backticks docs
-
       - name: Build docs (warnings as errors)
         run: uv run --project docs sphinx-build -b html -W docs docs/_build/html
+
+  # The hooks in .pre-commit-config.yaml (whitespace, ruff, cargo fmt, sphinx-lint).
+  # Until 2026-12 nothing ran them in CI, so files committed without the local hook
+  # drifted: about 50 Python files failed ruff and end-of-file-fixer on main. It
+  # lives here because this workflow has no paths filter, so docs-only changes are
+  # checked too, and it reuses this workflow's locked actions.
+  prek:
+    name: Pre-commit hooks (prek)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      # For the cargo-fmt hook (rustfmt from rust-toolchain.toml).
+      - name: Install pinned Rust toolchain
+        uses: ./.github/actions/setup-pinned-rust
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install prek
+        run: uv tool install prek
+
+      - name: Run pre-commit hooks
+        run: prek run --all-files --show-diff-on-failure
