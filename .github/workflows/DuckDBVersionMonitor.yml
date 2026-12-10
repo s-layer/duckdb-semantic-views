@@ -1,7 +1,13 @@
 name: DuckDB Version Monitor
 on:
   schedule:
-    - cron: '0 9 * * 1'  # Weekly, Monday 09:00 UTC
+    # Daily: a quiet day costs a few API calls per job. When a newer release already
+    # has a bump PR, open or closed unmerged, the job stops before the build (see the
+    # detect step), so a daily run never force-pushes over fixes pushed onto that PR
+    # by hand, and closing it skips the release. A breakage PR does not stop the
+    # build: the run checks whether `main` now builds against the release, opens a
+    # bump PR if it does, and leaves the breakage branch alone either way.
+    - cron: '0 9 * * *'  # Daily, 09:00 UTC
   workflow_dispatch:       # Allow manual trigger for testing
 
 permissions:
@@ -41,14 +47,52 @@ jobs:
           print("true" if key(latest) > key(current) else "false")
           PY
           )
-          echo "is_new=$IS_NEW" >> $GITHUB_OUTPUT
           echo "Latest DuckDB: $LATEST (current pin: $CURRENT, newer: $IS_NEW)"
+          # A bump PR for this release stops the run. Open: rebuilding would
+          # force-push its branch and throw away fix commits pushed onto it by hand.
+          # Closed without merging: a person decided to skip this release.
+          # A breakage PR, open or closed, does not stop it (main may have been
+          # fixed since); its number goes to the PR steps, which then leave that
+          # branch alone and never open a second breakage PR for the release.
+          SKIP_REASON=""
+          BREAKAGE_PR=""
+          BREAKAGE_STATE=""
+          if [ "$IS_NEW" = true ]; then
+            # Newest PR first; state is OPEN, CLOSED or MERGED.
+            # (Captured first, so a gh failure fails the step; a here-string of an
+            # empty result still reads cleanly under bash -e.)
+            info=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "chore/duckdb-bump-$LATEST" --state all \
+              --json number,state --jq '.[0] // empty | "\(.number) \(.state)"')
+            read -r pr state <<<"$info"
+            if [ "$state" = OPEN ]; then
+              SKIP_REASON="bump PR #$pr is already open for $LATEST"
+              IS_NEW=false
+            elif [ "$state" = CLOSED ]; then
+              SKIP_REASON="bump PR #$pr for $LATEST was closed without merging"
+              IS_NEW=false
+            fi
+            info=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "fix/duckdb-breakage-$LATEST" --state all \
+              --json number,state --jq '.[0] // empty | "\(.number) \(.state | ascii_downcase)"')
+            read -r BREAKAGE_PR BREAKAGE_STATE <<<"$info"
+          fi
+          echo "is_new=$IS_NEW" >> $GITHUB_OUTPUT
+          echo "skip_reason=$SKIP_REASON" >> $GITHUB_OUTPUT
+          echo "breakage_pr=$BREAKAGE_PR" >> $GITHUB_OUTPUT
+          echo "breakage_state=$BREAKAGE_STATE" >> $GITHUB_OUTPUT
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Skip if already up to date
+      - name: Skip if up to date or a bump PR is open
         if: steps.latest.outputs.is_new == 'false'
-        run: echo "Already on latest DuckDB ${{ steps.latest.outputs.current }}. No action needed."
+        env:
+          SKIP_REASON: ${{ steps.latest.outputs.skip_reason }}
+          CURRENT: ${{ steps.latest.outputs.current }}
+        run: |
+          if [ -n "$SKIP_REASON" ]; then
+            echo "Skipped: $SKIP_REASON; leaving it alone."
+          else
+            echo "Already on latest DuckDB $CURRENT. No action needed."
+          fi
 
       - name: Install just
         if: steps.latest.outputs.is_new == 'true'
@@ -67,7 +111,7 @@ jobs:
           # duckdb/libduckdb-sys crates and MINIMUM_DUCKDB_VERSION) stays where it
           # is: the extension declares the v1.5.6 C API on purpose (see the
           # Makefile's UNSTABLE_C_API_FLAG), and moving it is a deliberate change,
-          # not a weekly bump.
+          # not a routine bump.
           VER="${{ steps.latest.outputs.latest }}"
           echo "$VER" > .duckdb-version
           # A release's wheel is the version without its `v`; the pre-release
@@ -100,7 +144,7 @@ jobs:
         run: |
           VER="${{ steps.latest.outputs.latest }}"
           # Idempotent: re-running for the same version is a no-op (the monitor
-          # force-pushes its branch weekly). The publish workflow later rolls this
+          # rebuilds its branch on reruns). The publish workflow later rolls this
           # [Unreleased] bullet into a versioned section at release time.
           python3 scripts/changelog_add_bullet.py Changed "DuckDB version pin bumped to \`${VER}\`."
 
@@ -132,6 +176,11 @@ jobs:
         run: |
           VER="${{ steps.latest.outputs.latest }}"
           BRANCH="chore/duckdb-bump-${VER}"
+          BREAKAGE_PR="${{ steps.latest.outputs.breakage_pr }}"
+          SUPERSEDES=""
+          if [ "${{ steps.latest.outputs.breakage_state }}" = open ]; then
+            SUPERSEDES="This supersedes breakage PR #$BREAKAGE_PR, which can be closed once this merges."
+          fi
           DUCKLAKE="${{ steps.ducklake_test.outcome == 'success' && '✓ passed' || '✗ failed (see run log)' }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -147,6 +196,8 @@ jobs:
 
           DuckLake compatibility: ${DUCKLAKE}
 
+          ${SUPERSEDES}
+
           ---
           *Generated by DuckDB Version Monitor workflow.*
           EOF
@@ -155,8 +206,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.VERSION_MONITOR_PAT || secrets.GITHUB_TOKEN }}
 
+      - name: Leave the open breakage PR alone (build still fails)
+        if: steps.latest.outputs.is_new == 'true' && steps.build.outcome == 'failure' && steps.latest.outputs.breakage_pr != ''
+        env:
+          BREAKAGE_PR: ${{ steps.latest.outputs.breakage_pr }}
+          BREAKAGE_STATE: ${{ steps.latest.outputs.breakage_state }}
+        run: |
+          echo "Build still fails. Breakage PR #$BREAKAGE_PR is $BREAKAGE_STATE, so its branch is left as it is."
+
       - name: Open breakage PR (build failed)
-        if: steps.latest.outputs.is_new == 'true' && steps.build.outcome == 'failure'
+        if: steps.latest.outputs.is_new == 'true' && steps.build.outcome == 'failure' && steps.latest.outputs.breakage_pr == ''
         run: |
           VER="${{ steps.latest.outputs.latest }}"
           BRANCH="fix/duckdb-breakage-${VER}"
@@ -172,7 +231,7 @@ jobs:
             cat > /tmp/pr-body.md <<EOF
           Build against DuckDB ${VER} failed.
 
-          @copilot please update the DuckDB version pin and fix any compilation errors.
+          The claude-fix label asks Claude to find what broke and push a fix to this branch; CI and a person still check it before it merges.
 
           DuckLake compatibility: ${DUCKLAKE}
 
@@ -181,7 +240,7 @@ jobs:
           ---
           *Generated by DuckDB Version Monitor workflow.*
           EOF
-            gh pr create --base main --title "fix: DuckDB ${VER} broke the build" --body-file /tmp/pr-body.md
+            gh pr create --base main --label claude-fix --title "fix: DuckDB ${VER} broke the build" --body-file /tmp/pr-body.md
           fi
         env:
           GH_TOKEN: ${{ secrets.VERSION_MONITOR_PAT || secrets.GITHUB_TOKEN }}
@@ -216,18 +275,51 @@ jobs:
           CURRENT=$(cat .duckdb-version)
           echo "latest=$LATEST_LTS" >> $GITHUB_OUTPUT
           echo "current=$CURRENT" >> $GITHUB_OUTPUT
+          IS_NEW=false
           if [ "$LATEST_LTS" != "$CURRENT" ]; then
-            echo "is_new=true" >> $GITHUB_OUTPUT
-          else
-            echo "is_new=false" >> $GITHUB_OUTPUT
+            IS_NEW=true
           fi
           echo "Latest DuckDB LTS: $LATEST_LTS (current pin: $CURRENT)"
+          # Bump / breakage PRs for this release: see the latest job.
+          SKIP_REASON=""
+          BREAKAGE_PR=""
+          BREAKAGE_STATE=""
+          if [ "$IS_NEW" = true ]; then
+            # Newest PR first; state is OPEN, CLOSED or MERGED.
+            # (Captured first, so a gh failure fails the step; a here-string of an
+            # empty result still reads cleanly under bash -e.)
+            info=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "chore/duckdb-lts-bump-$LATEST_LTS" --state all \
+              --json number,state --jq '.[0] // empty | "\(.number) \(.state)"')
+            read -r pr state <<<"$info"
+            if [ "$state" = OPEN ]; then
+              SKIP_REASON="bump PR #$pr is already open for $LATEST_LTS"
+              IS_NEW=false
+            elif [ "$state" = CLOSED ]; then
+              SKIP_REASON="bump PR #$pr for $LATEST_LTS was closed without merging"
+              IS_NEW=false
+            fi
+            info=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "fix/duckdb-lts-breakage-$LATEST_LTS" --state all \
+              --json number,state --jq '.[0] // empty | "\(.number) \(.state | ascii_downcase)"')
+            read -r BREAKAGE_PR BREAKAGE_STATE <<<"$info"
+          fi
+          echo "is_new=$IS_NEW" >> $GITHUB_OUTPUT
+          echo "skip_reason=$SKIP_REASON" >> $GITHUB_OUTPUT
+          echo "breakage_pr=$BREAKAGE_PR" >> $GITHUB_OUTPUT
+          echo "breakage_state=$BREAKAGE_STATE" >> $GITHUB_OUTPUT
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Skip if already up to date
+      - name: Skip if up to date or a bump PR is open
         if: steps.lts.outputs.is_new == 'false'
-        run: echo "Already on latest LTS ${{ steps.lts.outputs.current }}. No action needed."
+        env:
+          SKIP_REASON: ${{ steps.lts.outputs.skip_reason }}
+          CURRENT: ${{ steps.lts.outputs.current }}
+        run: |
+          if [ -n "$SKIP_REASON" ]; then
+            echo "Skipped: $SKIP_REASON; leaving it alone."
+          else
+            echo "Already on latest LTS $CURRENT. No action needed."
+          fi
 
       - name: Install just
         if: steps.lts.outputs.is_new == 'true'
@@ -314,6 +406,11 @@ jobs:
         run: |
           VER="${{ steps.lts.outputs.latest }}"
           BRANCH="chore/duckdb-lts-bump-${VER}"
+          BREAKAGE_PR="${{ steps.lts.outputs.breakage_pr }}"
+          SUPERSEDES=""
+          if [ "${{ steps.lts.outputs.breakage_state }}" = open ]; then
+            SUPERSEDES="This supersedes breakage PR #$BREAKAGE_PR, which can be closed once this merges."
+          fi
           DUCKLAKE="${{ steps.ducklake_test.outcome == 'success' && '✓ passed' || '✗ failed (see run log)' }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -329,6 +426,8 @@ jobs:
 
           DuckLake compatibility: ${DUCKLAKE}
 
+          ${SUPERSEDES}
+
           ---
           *Generated by DuckDB Version Monitor workflow (LTS track).*
           EOF
@@ -337,8 +436,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.VERSION_MONITOR_PAT || secrets.GITHUB_TOKEN }}
 
+      - name: Leave the open breakage PR alone (build still fails)
+        if: steps.lts.outputs.is_new == 'true' && steps.build.outcome == 'failure' && steps.lts.outputs.breakage_pr != ''
+        env:
+          BREAKAGE_PR: ${{ steps.lts.outputs.breakage_pr }}
+          BREAKAGE_STATE: ${{ steps.lts.outputs.breakage_state }}
+        run: |
+          echo "Build still fails. Breakage PR #$BREAKAGE_PR is $BREAKAGE_STATE, so its branch is left as it is."
+
       - name: Open LTS breakage PR (build failed)
-        if: steps.lts.outputs.is_new == 'true' && steps.build.outcome == 'failure'
+        if: steps.lts.outputs.is_new == 'true' && steps.build.outcome == 'failure' && steps.lts.outputs.breakage_pr == ''
         run: |
           VER="${{ steps.lts.outputs.latest }}"
           BRANCH="fix/duckdb-lts-breakage-${VER}"
@@ -354,7 +461,7 @@ jobs:
             cat > /tmp/pr-body.md <<EOF
           LTS build against DuckDB ${VER} failed.
 
-          @copilot please update the DuckDB LTS version pin and fix any compilation errors.
+          This needs a person: the Claude fixer (the claude-fix label) runs from main's workflows and isn't set up on the LTS branch.
 
           DuckLake compatibility: ${DUCKLAKE}
 

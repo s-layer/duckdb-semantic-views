@@ -1,0 +1,28 @@
+name: Claude Fix
+
+# Add the claude-fix label to a PR and Claude finds why its checks fail and
+# pushes a fix to the PR's branch (see anentropic/github-reviewbot's README).
+# The DuckDB Version Monitor opens its breakage PRs with that label. A fix
+# needs the full engine build (~20 minutes), hence the long timeout.
+
+on:
+  pull_request:
+    types: [labeled]
+
+jobs:
+  fix:
+    if: github.event.label.name == 'claude-fix'
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    uses: anentropic/github-reviewbot/.github/workflows/fix.yml@main
+    with:
+      setup-uv: true
+      # the toolchain from rust-toolchain.toml, plus just; cmake is on the runner
+      setup: rustup toolchain install && pipx install rust-just
+      timeout-minutes: 180
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
