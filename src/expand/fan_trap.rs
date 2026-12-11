@@ -389,15 +389,14 @@ pub(super) fn check_fan_traps(
 /// unspecified. This specifies it: a cycle asserts "many `a` per `b`" and "many
 /// `b` per `a`" at once, which is not a topology with a correct answer, so the
 /// fence declines to certify rather than picking a direction.
-fn build_relationship_graph(
+pub(super) fn build_relationship_graph(
     view_name: &str,
     def: &SemanticViewDefinition,
 ) -> Result<crate::graph::RelationshipGraph, ExpandError> {
     if def.has_incomplete_relationships() {
         return Err(ExpandError::UncheckableDefinition {
             view_name: view_name.to_string(),
-            reason: "one or more relationships are missing foreign-key column metadata \
-                     (a legacy pre-Phase-24 definition format)"
+            reason: "one or more relationships are stored without foreign-key column metadata"
                 .to_string(),
         });
     }
@@ -981,13 +980,10 @@ fn fanning_edge_on_path(path: &[String], card_map: &CardMap) -> Option<String> {
 /// silently inflates the number it filters is the worst version of this bug, so
 /// it is rejected rather than fenced.
 ///
-/// Kept separate from [`check_fan_traps`] rather than folded into its signature
-/// so that function's existing call sites and tests are untouched; both walk the
-/// same adjacency + cardinality machinery.
-///
-/// Skipped on the per-grain path for the same reason [`check_fan_traps`] skips
-/// its base-anchored-only checks there — though today the per-grain strategy
-/// rejects a `where_clause` outright, so this is belt and braces.
+/// It walks the same adjacency and cardinality machinery as
+/// [`check_fan_traps`], and runs on every emission path, the per-grain one
+/// included: the per-grain strategy applies the predicate inside each grain
+/// CTE, where the same fan-out would multiply the rows.
 ///
 /// # What counts as "the member's table"
 ///

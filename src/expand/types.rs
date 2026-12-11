@@ -601,8 +601,7 @@ pub enum ExpandError {
     /// reaches (a diamond), and the query also holds something only the
     /// base-anchored, window or semi-additive emitter computes, which joins
     /// along the first-declared path. Refused rather than answered through the
-    /// other path. Window metrics follow it once Phase 7 PR 5 lands
-    /// (TECH-DEBT #109).
+    /// other path.
     UnfollowedUsingPath {
         view_name: String,
         metric_name: String,

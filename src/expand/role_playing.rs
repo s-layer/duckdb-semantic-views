@@ -346,28 +346,9 @@ fn role_playing_past(
     table: &str,
 ) -> Result<Option<String>, ExpandError> {
     let table_lower = table.to_ascii_lowercase();
-    if def.has_incomplete_relationships() {
-        return Err(ExpandError::UncheckableDefinition {
-            view_name: view_name.to_string(),
-            reason: "one or more relationships are missing foreign-key column metadata \
-                     (a legacy pre-Phase-24 definition format)"
-                .to_string(),
-        });
-    }
-    let graph = crate::graph::RelationshipGraph::from_definition(def).map_err(|reason| {
-        ExpandError::UncheckableDefinition {
-            view_name: view_name.to_string(),
-            reason,
-        }
-    })?;
-    // A cycle in the relationship graph is a definition-validity problem; fail
-    // loudly rather than skip the ambiguity check.
-    graph
-        .toposort()
-        .map_err(|reason| ExpandError::UncheckableDefinition {
-            view_name: view_name.to_string(),
-            reason,
-        })?;
+    // An incomplete or cyclic relationship graph is a definition-validity
+    // problem; fail loudly rather than skip the ambiguity check.
+    let graph = super::fan_trap::build_relationship_graph(view_name, def)?;
     // The tables on some start's path to `table`, the starts themselves left
     // out. A start with a chain of relationships to `table` follows a chain
     // (one chain wins over any other path, as in Snowflake), so only what it
