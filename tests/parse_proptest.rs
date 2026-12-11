@@ -572,13 +572,9 @@ proptest! {
         let query = format!(
             "CREATE SEMANTIC VIEW {name} AS TABLES (t AS orders PRIMARY KEY (id)) {facts_clause} DIMENSIONS (t.region AS region) METRICS (t.rev AS SUM(amount))"
         );
-        let result = std::panic::catch_unwind(|| plan_create(&query));
-        prop_assert!(
-            result.is_ok(),
-            "plan_create panicked on FACTS clause: {facts_clause}"
-        );
-        // The result is either Ok(Some(sql)) for valid DDL, Ok(None) for non-DDL, or Err(ParseError)
-        // All are acceptable -- the key invariant is no panics.
+        // Adversarial input: Ok or a ParseError are both acceptable. A panic
+        // fails the case (proptest catches it).
+        let _ = plan_create(&query);
     }
 
     /// Empty FACTS clause is valid (no entries).
@@ -610,20 +606,33 @@ proptest! {
 // TEST-10: Derived metric parsing and expression substitution (Phase 30)
 // ---------------------------------------------------------------------------
 
-/// Generate a valid metric name (no dots allowed for derived metrics).
+/// Generate a valid metric name (no dots allowed for derived metrics), never
+/// a keyword the DDL refuses as a bare name.
 fn arb_metric_name() -> impl Strategy<Value = String> {
-    proptest::string::string_regex("[a-z][a-z0-9_]{0,14}").unwrap()
+    proptest::string::string_regex("[a-z][a-z0-9_]{0,14}")
+        .unwrap()
+        .prop_filter("a bare name the DDL accepts", |n| {
+            !semantic_views::ident::is_refused_as_name(n)
+        })
+}
+
+/// Whether `names` are pairwise distinct and none is the fixture's dimension,
+/// so a well-formed view built from them has no duplicate member name.
+fn distinct_member_names(names: &[&str]) -> bool {
+    let mut seen = std::collections::HashSet::from(["region".to_string()]);
+    names.iter().all(|n| seen.insert(n.to_ascii_lowercase()))
 }
 
 proptest! {
-    /// Derived metric entries in METRICS clause: parse_and_rewrite either succeeds
-    /// or returns a well-formed error (no panics).
+    /// A well-formed view with a base metric and a derived metric over it is
+    /// accepted.
     #[test]
-    fn derived_metric_parsing_no_panic(
+    fn derived_metric_parsing_accepted(
         name in arb_view_name(),
         derived_name in arb_metric_name(),
         base_name in arb_metric_name(),
     ) {
+        prop_assume!(distinct_member_names(&[&derived_name, &base_name]));
         // Build a DDL with one base metric and one derived metric
         let query = format!(
             "CREATE SEMANTIC VIEW {name} AS \
@@ -631,22 +640,26 @@ proptest! {
              DIMENSIONS (t.region AS region) \
              METRICS (t.{base_name} AS SUM(t.amount), {derived_name} AS {base_name} + 1)"
         );
-        let result = std::panic::catch_unwind(|| plan_create(&query));
+        let result = plan_create(&query);
         prop_assert!(
-            result.is_ok(),
-            "plan_create panicked on derived metric entry"
+            matches!(result, Ok(Some(_))),
+            "a derived metric over a base metric must be accepted: {:?}\n{}",
+            result,
+            query
         );
     }
 
-    /// Mixed qualified and unqualified metric entries: no panics.
+    /// Mixed qualified (base) and unqualified (derived) metric entries are
+    /// accepted.
     #[test]
-    fn mixed_metrics_no_panic(
+    fn mixed_metrics_accepted(
         name in arb_view_name(),
         alias in arb_identifier(),
         base1 in arb_metric_name(),
         base2 in arb_metric_name(),
         derived in arb_metric_name(),
     ) {
+        prop_assume!(distinct_member_names(&[&base1, &base2, &derived]));
         let query = format!(
             "CREATE SEMANTIC VIEW {name} AS \
              TABLES ({alias} AS orders PRIMARY KEY (id)) \
@@ -655,10 +668,12 @@ proptest! {
                       {alias}.{base2} AS COUNT(*), \
                       {derived} AS {base1} + {base2})"
         );
-        let result = std::panic::catch_unwind(|| plan_create(&query));
+        let result = plan_create(&query);
         prop_assert!(
-            result.is_ok(),
-            "plan_create panicked on mixed qualified/unqualified metrics"
+            matches!(result, Ok(Some(_))),
+            "mixed qualified/unqualified metrics must be accepted: {:?}\n{}",
+            result,
+            query
         );
     }
 }
@@ -670,20 +685,22 @@ proptest! {
 use semantic_views::expand::quote_ident;
 
 proptest! {
-    /// replace_word_boundary (tested through expand infrastructure):
-    /// quote_ident with random strings does not panic and produces valid output.
+    /// quote_ident wraps its input in double quotes and doubles every quote
+    /// inside it, so unquoting the output gives the input back.
     #[test]
-    fn quote_ident_never_panics(
+    fn quote_ident_round_trips(
         input in "[a-zA-Z0-9_\"]{0,50}",
     ) {
-        let result = std::panic::catch_unwind(|| quote_ident(&input));
+        let quoted = quote_ident(&input);
+        let inner = quoted
+            .strip_prefix('"')
+            .and_then(|q| q.strip_suffix('"'))
+            .expect("quote_ident output is wrapped in double quotes");
         prop_assert!(
-            result.is_ok(),
-            "quote_ident panicked on input: {input:?}"
+            !inner.replace("\"\"", "").contains('"'),
+            "every inner quote must be doubled: {quoted}"
         );
-        let quoted = result.unwrap();
-        prop_assert!(quoted.starts_with('"'), "Must start with double quote");
-        prop_assert!(quoted.ends_with('"'), "Must end with double quote");
+        prop_assert_eq!(inner.replace("\"\"", "\""), input);
     }
 }
 
