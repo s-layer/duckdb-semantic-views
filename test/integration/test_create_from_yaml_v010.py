@@ -176,6 +176,8 @@ def test_plain_create_from_yaml_file():
 
 
 def test_or_replace_replaces_definition():
+    import duckdb
+
     with tempfile.TemporaryDirectory() as tmp:
         db = str(Path(tmp) / "t2.duckdb")
         y1 = str(Path(tmp) / "v1.yaml")
@@ -197,10 +199,10 @@ def test_or_replace_replaces_definition():
 
             try:
                 conn.execute("SELECT c FROM semantic_view('v', metrics := ['c'])")
+            except duckdb.Error as e:
+                assert "unknown metric 'c'. Available: [total]" in str(e), str(e)
+            else:
                 raise AssertionError("expected error -- old metric c should be gone")
-            except Exception as e:
-                # Either "unknown metric" or similar -- accept any error here.
-                assert "c" in str(e).lower() or "metric" in str(e).lower(), str(e)
         finally:
             conn.close()
 
