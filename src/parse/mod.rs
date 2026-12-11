@@ -69,7 +69,9 @@ pub enum ShowKind {
 
 impl ShowKind {
     /// The word after `SHOW [TERSE] SEMANTIC` that names what the statement lists,
-    /// as its usage and error messages spell it.
+    /// as its usage and error messages spell it. Its callers, the grammar and the
+    /// SHOW clause parser, compile with the extension or for tests.
+    #[cfg(any(feature = "extension", test))]
     pub(crate) fn entity(self) -> &'static str {
         match self {
             ShowKind::Show | ShowKind::ShowTerse => "VIEWS",
