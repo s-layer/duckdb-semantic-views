@@ -723,10 +723,8 @@ fn asof_type_supported(data_type: &str) -> bool {
 
 /// Write a NUL-terminated error message into the C-side `error_buf`,
 /// truncating to at most `buf_len - 1` payload bytes on a UTF-8 char
-/// boundary. Thin alias for the shared [`crate::ffi_util::write_error_to_buffer`]
-/// (ST-4 consolidation) kept for the ~100 dispatcher call sites; the local
-/// copy it replaced truncated mid-codepoint, producing invalid UTF-8 in
-/// `BinderException` text (FF-5).
+/// boundary. Thin alias for the shared [`crate::ffi_util::write_error_to_buffer`],
+/// used by `run_dispatcher`.
 ///
 /// # Safety
 ///

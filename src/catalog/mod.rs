@@ -771,13 +771,10 @@ pub use reader::CatalogReader;
 /// The schemas holding a name, sorted, for the two "which one did you mean"
 /// errors below.
 ///
-/// Sorted here rather than relied on from the query. The reader's lookup does
-/// carry `ORDER BY schema_name`, so these messages are not unstable today — but
-/// [`resolve_in_search_path`] is a pure function whose signature promises
-/// nothing about row order, and the write side sorts explicitly
-/// (`string_agg(… ORDER BY schema_name)`). Depending on a caller's `ORDER BY`
-/// that nothing here enforces is the kind of coupling that breaks quietly when
-/// the query is next edited. (Raised by review on PR #187.)
+/// Sorted here because [`resolve_in_search_path`] is a pure function whose
+/// signature promises nothing about row order, and the write side sorts too
+/// (`string_agg(… ORDER BY schema_name)`), so both name the schemas in the same
+/// order.
 #[cfg_attr(not(any(feature = "extension", test)), allow(dead_code))]
 fn candidate_schemas(rows: &[(String, String)]) -> String {
     let mut schemas: Vec<&str> = rows.iter().map(|(s, _)| s.as_str()).collect();
@@ -865,8 +862,9 @@ pub(crate) fn resolve_in_search_path<'a>(
     if rows.is_empty() {
         return Ok(None);
     }
-    // A qualified reference is already filtered to its schema by the query, and
-    // `(schema_name, name)` is a primary key, so at most one row can come back.
+    // A qualified reference is already filtered to its schema by the caller,
+    // and `(schema_name, name)` is a primary key, so at most one row can come
+    // back.
     if view.schema.is_some() || rows.len() == 1 {
         return Ok(Some(rows[0].1.as_str()));
     }
