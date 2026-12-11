@@ -100,6 +100,9 @@
 //! generated, and `fan_outs_are_answered_or_refused_by_design`
 //! pins each refusal, and that the drawn shapes take the deduplicating path.
 
+mod common;
+
+use common::duckdb_bind_bug;
 use proptest::prelude::*;
 use semantic_views::expand::{
     expand, DimensionName, ExpandError, FactName, MetricName, QueryRequest,
@@ -1265,27 +1268,13 @@ fn check_case(case: &Case) -> Result<(), TestCaseError> {
     );
 
     let conn = make_db(&case.inst);
-    let diff: i64 = match conn.query_row(&cmp, [], |r| r.get(0)) {
-        Ok(diff) => diff,
-        // TECH-DEBT #84: DuckDB 1.4/1.5 raise this internal error while
-        // optimizing a GROUP BY over the joined chain under some filters, for
-        // the expansion and the oracle alike. It is an engine bug, not an
-        // answer, so the comparison is re-run with the optimizer pass that
-        // trips it switched off, as `multi_hop_join_proptest` does. That pass
-        // only compresses intermediate columns, so the numbers must still
-        // agree; any other error still fails the case.
-        Err(e)
-            if e.to_string()
-                .contains("INTERNAL Error: Failed to bind column reference") =>
-        {
-            conn.execute_batch("SET disabled_optimizers = 'compressed_materialization'")
-                .expect("disable compressed_materialization");
-            conn.query_row(&cmp, [], |r| r.get(0)).unwrap_or_else(|e| {
-                panic!("comparison failed with compressed_materialization off: {e}\nEXPANDED:\n{expanded}\nORACLE:\n{oracle}")
-            })
-        }
-        Err(e) => panic!("comparison failed: {e}\nEXPANDED:\n{expanded}\nORACLE:\n{oracle}"),
-    };
+    // TECH-DEBT #84: the shared helper re-runs the comparison past the
+    // DuckDB internal error some filtered GROUP BYs trip.
+    let diff: i64 =
+        duckdb_bind_bug::retry_without_bind_bug(&conn, || conn.query_row(&cmp, [], |r| r.get(0)))
+            .unwrap_or_else(|e| {
+                panic!("comparison failed: {e}\nEXPANDED:\n{expanded}\nORACLE:\n{oracle}")
+            });
     prop_assert_eq!(
         diff,
         0,

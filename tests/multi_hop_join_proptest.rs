@@ -90,6 +90,9 @@
 //! in a member of `t` must still read the column. The oracle is unchanged, as
 //! it names every column with its table.
 
+mod common;
+
+use common::duckdb_bind_bug;
 use proptest::prelude::*;
 use semantic_views::expand::{expand, DimensionName, FactName, MetricName, QueryRequest};
 use semantic_views::model::{
@@ -1250,14 +1253,6 @@ proptest! {
     }
 }
 
-/// The setting that sidesteps the DuckDB bug behind TECH-DEBT #84.
-const DUCKDB_BIND_BUG_WORKAROUND: &str = "SET disabled_optimizers = 'compressed_materialization'";
-
-/// Whether `msg` is the DuckDB internal error of TECH-DEBT #84.
-fn is_duckdb_group_by_bind_bug(msg: &str) -> bool {
-    msg.contains("INTERNAL Error: Failed to bind column reference")
-}
-
 /// The property, for one case: a dimension or `where_clause` member below a
 /// selected metric's grain is rejected as a fan trap; every other query expands
 /// and matches the independent per-grain oracle. Shared by the proptest and the
@@ -1365,28 +1360,14 @@ fn check_case(case: &Case) -> Result<(), TestCaseError> {
     );
 
     let conn = make_db(&case.inst);
-    let diff: i64 = match conn.query_row(&cmp, [], |r| r.get(0)) {
-        Ok(diff) => diff,
-        // TECH-DEBT #84: DuckDB 1.4/1.5 raise this internal error while
-        // optimizing a GROUP BY over the chained join under some OR-of-ANDs
-        // filters, for the expansion and the oracle alike. It is an engine
-        // bug, not a planner or oracle answer, so the comparison is re-run
-        // with the optimizer pass that trips it switched off. That pass only
-        // compresses intermediate columns, so it cannot change a result; the
-        // numbers must still agree. Any other error still fails the case, and
-        // `duckdb_group_by_bind_bug_still_present` fails once DuckDB fixes the
-        // bug, so this branch cannot outlive it.
-        Err(e) if is_duckdb_group_by_bind_bug(&e.to_string()) => {
-            conn.execute_batch(DUCKDB_BIND_BUG_WORKAROUND)
-                .expect("disable compressed_materialization");
-            conn.query_row(&cmp, [], |r| r.get(0)).unwrap_or_else(|e| {
-                panic!("differential comparison query failed with compressed_materialization off: {e}\n--- expanded:\n{expanded}\n--- oracle:\n{oracle}")
-            })
-        }
-        Err(e) => {
-            panic!("differential comparison query failed: {e}\n--- expanded:\n{expanded}\n--- oracle:\n{oracle}")
-        }
-    };
+    // TECH-DEBT #84: the shared helper re-runs the comparison past the
+    // DuckDB internal error some OR-of-ANDs filters trip.
+    let diff: i64 = duckdb_bind_bug::retry_without_bind_bug(&conn, || {
+        conn.query_row(&cmp, [], |r| r.get(0))
+    })
+    .unwrap_or_else(|e| {
+        panic!("differential comparison query failed: {e}\n--- expanded:\n{expanded}\n--- oracle:\n{oracle}")
+    });
 
     prop_assert_eq!(
         diff, 0,
@@ -1777,8 +1758,8 @@ fn pinned_ci_or_of_ands_two_grains_with_root_metric() {
 
 /// TECH-DEBT #84 canary: the smallest data and query found that make DuckDB
 /// raise the internal error the comparison above works around. Plain SQL, no
-/// expansion involved. When a DuckDB upgrade makes this pass, remove the
-/// workaround branch in `check_case` and resolve #84.
+/// expansion involved. When a DuckDB upgrade makes this pass, delete
+/// `tests/common/duckdb_bind_bug.rs` and its callers, and resolve #84.
 #[test]
 fn duckdb_group_by_bind_bug_still_present() {
     let conn = duckdb::Connection::open_in_memory().expect("in-memory DuckDB");
@@ -1797,14 +1778,14 @@ fn duckdb_group_by_bind_bug_still_present() {
     let err = conn
         .query_row(query, [], |r| r.get::<_, i64>(0))
         .expect_err(
-            "DuckDB no longer raises the TECH-DEBT #84 internal error: remove the \
-             workaround in check_case and resolve #84",
+            "DuckDB no longer raises the TECH-DEBT #84 internal error: delete \
+             tests/common/duckdb_bind_bug.rs and its callers, and resolve #84",
         );
     assert!(
-        is_duckdb_group_by_bind_bug(&err.to_string()),
+        duckdb_bind_bug::is_bind_bug(&err.to_string()),
         "unexpected error: {err}"
     );
-    conn.execute_batch(DUCKDB_BIND_BUG_WORKAROUND)
+    conn.execute_batch(duckdb_bind_bug::WORKAROUND)
         .expect("disable compressed_materialization");
     let rows: i64 = conn
         .query_row(query, [], |r| r.get(0))

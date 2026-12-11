@@ -43,6 +43,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod common;
+
+use common::duckdb_bind_bug;
 use proptest::prelude::*;
 use semantic_views::expand::{expand, DimensionName, MetricName, QueryRequest};
 use semantic_views::model::{
@@ -687,27 +690,12 @@ fn make_db(inst: &Instance) -> duckdb::Connection {
 }
 
 fn run(con: &duckdb::Connection, sql: &str) -> Vec<Vec<Option<i128>>> {
-    let mut stmt = match con.prepare(sql) {
-        Ok(stmt) => stmt,
-        // TECH-DEBT #84: DuckDB 1.4/1.5 raise this internal error while
-        // optimizing some GROUP BYs over a joined chain under a filter (here
-        // a bridge count beside a child sum filtered through `h` to `z`,
-        // `bare_bridge_and_child_metrics_under_a_filter_reaching_z`). It is
-        // an engine bug, not an answer, so the query is re-run with the pass
-        // that trips it switched off, which cannot change a result. Any other
-        // error still fails the case.
-        Err(e)
-            if e.to_string()
-                .contains("INTERNAL Error: Failed to bind column reference") =>
-        {
-            con.execute_batch("SET disabled_optimizers = 'compressed_materialization'")
-                .expect("disable compressed_materialization");
-            con.prepare(sql).unwrap_or_else(|e| {
-                panic!("emitted SQL must bind with compressed_materialization off: {e}\n{sql}")
-            })
-        }
-        Err(e) => panic!("emitted SQL must bind: {e}\n{sql}"),
-    };
+    // TECH-DEBT #84: the shared helper re-runs past the DuckDB internal error
+    // some filtered GROUP BYs trip (here a bridge count beside a child sum
+    // filtered through `h` to `z`,
+    // `bare_bridge_and_child_metrics_under_a_filter_reaching_z`).
+    let mut stmt = duckdb_bind_bug::retry_without_bind_bug(con, || con.prepare(sql))
+        .unwrap_or_else(|e| panic!("emitted SQL must bind: {e}\n{sql}"));
     let mut rows: Vec<Vec<Option<i128>>> = stmt
         .query_map([], |r| {
             let n = r.as_ref().column_count();
