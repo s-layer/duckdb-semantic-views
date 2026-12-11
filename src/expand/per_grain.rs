@@ -427,10 +427,12 @@ fn partition_metrics(
         let using = paths.as_ref().and_then(|p| hop_using(def, met, p));
         match (grains.len(), roles, paths, using) {
             (1, Some(roles), Some(paths), Some(using)) => {
+                // A metric missing from the map is a planner bug: decline, and
+                // the base-anchored path reports it
+                // (`ExpandError::UnresolvedMetricExpression`).
                 let expr = resolved_exprs
                     .get(&crate::ident::normalize_ident_part(&met.name))
-                    .cloned()
-                    .unwrap_or_else(|| met.expr.clone());
+                    .cloned()?;
                 let (group, column) = partition.push(
                     &grains[0],
                     &roles,

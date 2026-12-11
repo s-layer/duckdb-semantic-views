@@ -576,10 +576,8 @@ fn decompose_metrics(
         .map_or_else(String::new, |m| m.name.clone());
     let mut decomposed: Vec<(String, String)> = Vec::with_capacity(resolved_mets.len());
     for met in resolved_mets {
-        let resolved_expr = resolved_exprs
-            .get(&crate::ident::normalize_ident_part(&met.name))
-            .cloned()
-            .unwrap_or_else(|| met.expr.clone());
+        let resolved_expr =
+            super::facts::resolved_metric_expr(view_name, resolved_exprs, met)?.to_string();
         match parse_snapshot_aggregate(&resolved_expr) {
             Ok(parts) => decomposed.push(parts),
             Err(reason) => {

@@ -1965,13 +1965,9 @@ fn expand_unhoisted(
         ));
     }
     for met in &resolved_mets {
-        // Look up the pre-computed resolved expression (handles both base +
-        // derived metrics) by the metric's canonical key, matching how
-        // `inline_derived_metrics` keys the map (EXP-6).
-        let resolved_expr = resolved_exprs
-            .get(&crate::ident::normalize_ident_part(&met.name))
-            .cloned()
-            .unwrap_or_else(|| met.expr.clone());
+        // The pre-computed resolved expression (base and derived metrics).
+        let resolved_expr =
+            super::facts::resolved_metric_expr(view_name, &resolved_exprs, met)?.to_string();
         items.push(SelectItem::new(
             resolved_expr,
             met.output_type.clone(),

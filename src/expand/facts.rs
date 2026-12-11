@@ -789,6 +789,25 @@ pub(super) struct ResolvedMetricExprs {
     pub count_star_no_pk: HashMap<String, String>,
 }
 
+/// The resolved expression of `met`, from [`ResolvedMetricExprs::exprs`].
+///
+/// Every metric of the view is keyed there, so a miss is a planner bug, and is
+/// reported as one ([`ExpandError::UnresolvedMetricExpression`]) rather than
+/// answered with the metric's raw stored expression.
+pub(super) fn resolved_metric_expr<'a>(
+    view_name: &str,
+    resolved_exprs: &'a HashMap<String, String>,
+    met: &crate::model::Metric,
+) -> Result<&'a str, super::types::ExpandError> {
+    resolved_exprs
+        .get(&normalize_ident_part(&met.name))
+        .map(String::as_str)
+        .ok_or_else(|| super::types::ExpandError::UnresolvedMetricExpression {
+            view_name: view_name.to_string(),
+            metric_name: met.name.clone(),
+        })
+}
+
 /// Topologically sort derived metrics by their inter-dependencies.
 ///
 /// Uses Kahn's algorithm. Only derived-to-derived edges are considered;
