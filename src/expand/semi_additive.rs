@@ -1264,7 +1264,10 @@ mod tests {
     use crate::expand::{expand, DimensionName, ExpandError, MetricName, QueryRequest};
     use crate::model::{NullsOrder, SortOrder};
 
-    use super::{find_matching_paren, get_rn_column_for_metric, parse_snapshot_aggregate, NaGroup};
+    use super::{
+        decompose_metrics, find_matching_paren, get_rn_column_for_metric, parse_snapshot_aggregate,
+        NaGroup,
+    };
 
     /// EXP-18 (code review 2026-08-04): a metric index belonging to NO NA group
     /// used to get `"__sv_rn"` back under a bare `// fallback` comment — group
@@ -2939,5 +2942,22 @@ mod tests {
         // The RANK lives in the CTE's select list, so a WHERE in the same CTE
         // is evaluated first -- the filter decides which rows compete.
         assert!(cte.contains("RANK() OVER"), "RANK stays in the CTE: {cte}");
+    }
+
+    /// A metric missing from the resolved-expression map is a planner bug. The
+    /// decomposition must report it, not fall back to the metric's raw stored
+    /// expression: that text has no facts inlined, no SG-8 `COUNT(*)` rewrite
+    /// and no phantom-row guard, so the query would bind and return a wrong
+    /// number (the EXP-6 and EXP-24 failure shape).
+    #[test]
+    fn decompose_metrics_rejects_metric_missing_from_resolved_map() {
+        let def = minimal_def("o", "d", "d", "m", "SUM(x)");
+        let mets: Vec<&crate::model::Metric> = def.metrics.iter().collect();
+        let err = decompose_metrics("v", &mets, &std::collections::HashMap::new(), &|_| false)
+            .expect_err("a metric with no resolved expression must not emit its raw text");
+        assert!(
+            err.to_string().contains("has no resolved expression"),
+            "unexpected error: {err}"
+        );
     }
 }

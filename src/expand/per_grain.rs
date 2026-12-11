@@ -2316,4 +2316,19 @@ mod tests {
             r#"COALESCE("__sv_grain_0"."__sv_d1", "__sv_grain_1"."__sv_d1")"#
         );
     }
+
+    /// A metric missing from the resolved-expression map is a planner bug. The
+    /// partition must decline rather than carry the metric's raw stored
+    /// expression into a grain CTE, where it would lose fact inlining, the SG-8
+    /// `COUNT(*)` rewrite and the phantom-row guard (EXP-6, EXP-24). Declining
+    /// hands the query to the base-anchored path, which reports the miss.
+    #[test]
+    fn partition_metrics_declines_metric_missing_from_resolved_map() {
+        let def = crate::expand::test_helpers::minimal_def("o", "d", "d", "m", "SUM(x)");
+        let mets: Vec<&Metric> = def.metrics.iter().collect();
+        assert!(
+            partition_metrics(&def, &mets, &HashMap::new(), "o", &[], &[]).is_none(),
+            "a metric with no resolved expression must not be partitioned on its raw text"
+        );
+    }
 }
