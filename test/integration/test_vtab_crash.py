@@ -6,9 +6,9 @@
 """
 Systematic Python crash reproduction test for the semantic_views extension.
 
-Exercises all five crash vectors (CV-1 through CV-5) identified in the
-Phase 17.1 research. Each test function targets a specific crash vector
-and reports PASS, FAIL, CRASH, or TIMEOUT.
+Exercises five crash vectors (CV-1 through CV-5) that earlier designs of the
+query path were exposed to, so none of them comes back. Each test function
+targets one vector and reports PASS, FAIL, CRASH, or TIMEOUT.
 
 Uses native CREATE SEMANTIC VIEW ... AS ... DDL syntax exclusively.
 Query interface (semantic_view() / explain_semantic_view()) is unchanged.
@@ -22,17 +22,18 @@ Usage:
 
 Exit codes:
     0 = all tests passed
-    1 = at least one test failed or crashed
-    2 = timeout (possible deadlock)
+    1 = at least one test failed, crashed or timed out
 
 Crash vectors:
-    CV-1: Type mismatch in duckdb_vector_reference_vector (HIGH)
+    CV-1: Output column types differing from the declared ones (HIGH)
     CV-2: Connection lifetime / use-after-free (MEDIUM)
     CV-3: duckdb_query during bind/plan phase (MEDIUM)
     CV-4: Materialized vs streaming result confusion (LOW)
     CV-5: extra_info pointer lifetime (LOW)
 """
 
+import datetime
+import decimal
 import gc
 import os
 import platform
@@ -52,12 +53,12 @@ from test_ducklake_helpers import get_ext_dir, get_extension_path
 # ---------------------------------------------------------------------------
 
 
-class TimeoutError(Exception):
-    pass
+class DeadlockTimeout(Exception):
+    """Raised by the SIGALRM handler when a test runs past its time limit."""
 
 
 def timeout_handler(signum, frame):
-    raise TimeoutError("TIMEOUT - possible deadlock (CV-3)")
+    raise DeadlockTimeout("TIMEOUT - possible deadlock (CV-3)")
 
 
 # signal.alarm is Unix-only; on Windows we skip timeout protection
@@ -90,6 +91,14 @@ def make_connection(db_path=":memory:"):
     return con
 
 
+def assert_rows(result, expected, types):
+    """Assert `result` holds exactly `expected` (in any order), each value of `types`."""
+    assert sorted(result) == sorted(expected), f"got: {result}"
+    for row in result:
+        got = tuple(type(v) for v in row)
+        assert got == types, f"row {row!r} has types {got}, expected {types}"
+
+
 def run_test(name, crash_vector, test_fn):
     """Run a single test with timeout and exception handling."""
     print(f"\n{'=' * 60}")
@@ -106,42 +115,20 @@ def run_test(name, crash_vector, test_fn):
             signal.alarm(0)
         print("  RESULT: PASS")
         return True
-    except TimeoutError:
+    except DeadlockTimeout:
         print("  RESULT: TIMEOUT (possible deadlock)")
-        return False
-    except SystemError as e:
-        if HAS_ALARM:
-            signal.alarm(0)
-        print("  RESULT: CRASH (SystemError)")
-        print(f"  ERROR: {e}")
-        traceback.print_exc()
         return False
     except Exception as e:
         if HAS_ALARM:
             signal.alarm(0)
-        error_str = str(e).lower()
-        # Detect crash-like errors from DuckDB
-        if any(
-            w in error_str
-            for w in [
-                "segfault",
-                "abort",
-                "signal",
-                "assertion",
-                "vector::reference",
-                "type mismatch",
-            ]
-        ):
-            print("  RESULT: CRASH")
-        else:
-            print("  RESULT: FAIL")
+        print(f"  RESULT: FAIL ({type(e).__name__})")
         print(f"  ERROR: {e}")
         traceback.print_exc()
         return False
 
 
 # ---------------------------------------------------------------------------
-# CV-1: Type mismatch in duckdb_vector_reference_vector
+# CV-1: output column types
 # ---------------------------------------------------------------------------
 
 
@@ -167,7 +154,7 @@ def test_cv1_basic_types():
         """).fetchall()
         print(f"  Rows: {len(result)}")
         print(f"  Data: {result}")
-        assert len(result) == 2, f"Expected 2 rows, got {len(result)}"
+        assert_rows(result, [("alice", 100, 1), ("bob", 200, 1)], (str, int, int))
     finally:
         con.close()
 
@@ -177,7 +164,7 @@ def test_cv1_decimal_sum():
     CV-1: DECIMAL(10,2) column with sum() metric -- most likely crash trigger.
 
     sum() on DECIMAL may produce HUGEINT at plan time but BIGINT at runtime,
-    causing type mismatch in duckdb_vector_reference_vector.
+    a type the output column was not declared with.
     """
     con = make_connection()
     try:
@@ -200,7 +187,7 @@ def test_cv1_decimal_sum():
         print(f"  Rows: {len(result)}")
         print(f"  Data: {result}")
         print(f"  Type of total_amount: {type(result[0][0]).__name__}")
-        assert len(result) == 1, f"Expected 1 row, got {len(result)}"
+        assert_rows(result, [(decimal.Decimal("351.50"),)], (decimal.Decimal,))
     finally:
         con.close()
 
@@ -232,7 +219,11 @@ def test_cv1_date_trunc():
         """).fetchall()
         print(f"  Rows: {len(result)}")
         print(f"  Data: {result}")
-        assert len(result) == 2, f"Expected 2 rows (Jan + Feb), got {len(result)}"
+        assert_rows(
+            result,
+            [(datetime.datetime(2024, 1, 1), 2), (datetime.datetime(2024, 2, 1), 1)],
+            (datetime.datetime, int),
+        )
     finally:
         con.close()
 
@@ -281,7 +272,14 @@ def test_cv1_mixed_aggregates():
         for i, row in enumerate(result):
             types = [type(v).__name__ for v in row]
             print(f"  Row {i} types: {types}")
-        assert len(result) == 2, f"Expected 2 rows (alice + bob), got {len(result)}"
+        assert_rows(
+            result,
+            [
+                ("alice", 2, 8, 75.375, datetime.date(2024, 1, 15)),
+                ("bob", 1, 10, 200.75, datetime.date(2024, 2, 10)),
+            ],
+            (str, int, int, float, datetime.date),
+        )
     finally:
         con.close()
 
@@ -346,7 +344,30 @@ def test_cv1_many_types():
         for i, row in enumerate(result):
             types = [type(v).__name__ for v in row]
             print(f"  Row {i} types: {types}")
-        assert len(result) == 2, f"Expected 2 rows (a + b), got {len(result)}"
+        assert_rows(
+            result,
+            [
+                (
+                    "a",
+                    2,
+                    40000,
+                    4.5,
+                    decimal.Decimal("401.1233"),
+                    datetime.date(2024, 1, 1),
+                    datetime.datetime(2024, 3, 1, 14, 0),
+                ),
+                (
+                    "b",
+                    1,
+                    20000,
+                    4.5,
+                    decimal.Decimal("200.5678"),
+                    datetime.date(2024, 2, 1),
+                    datetime.datetime(2024, 2, 1, 12, 0),
+                ),
+            ],
+            (str, int, int, float, decimal.Decimal, datetime.date, datetime.datetime),
+        )
     finally:
         con.close()
 

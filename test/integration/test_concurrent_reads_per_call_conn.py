@@ -4,29 +4,22 @@
 # requires-python = ">=3.10"
 # ///
 """
-Concurrent per-call Connection regression for the read-side migration
-(Phase 65 Plan 05 Batch 3).
+Concurrent catalog reads.
 
-After Batch 2 (16 of 17 migrations) and Batch 3 (H2 query_conn retired +
-17 dead VTab/VScalar carcasses purged), every read-side bind callback
-opens its own per-call `Connection(*context.db)` on the C++ side and
-bridges to Rust via a reinterpret_cast borrow of the stack Connection
-pointer (see `src/ddl/list.rs` file-level docs). This test stresses the
-borrow contract under concurrency: 8 Python threads × 10 calls each =
-80 calls of `SHOW SEMANTIC DIMENSIONS FROM v1`. Each call hits the
-catalog through its own per-call Connection; none of the threads share
-a long-lived extension-owned `duckdb_connection` after Plan 05 ships.
+Every read-side bind callback reads the catalog in the caller's own
+`ClientContext` and transaction (TECH-DEBT #19); the extension owns no
+connection. This test stresses that under concurrency: 8 Python threads x 10
+calls each = 80 calls of `show_semantic_dimensions('v1')`, each thread on its
+own cursor.
 
 The test asserts:
-- All 80 calls succeed (no `duckdb_disconnect` UB on borrowed handles,
-  no panic propagation across the C++↔Rust boundary, no catalog-lookup
-  failures under contention).
-- All 80 result sets are byte-identical (the per-call Connection model
-  preserves snapshot-consistent reads — each cursor sees the same row
-  set in the absence of concurrent writers).
-- Wall-clock duration is under 30 s (catches a regression where the
-  per-call Connection becomes synchronously serialised behind a shared
-  mutex).
+- All 80 calls succeed (no panic across the C++/Rust boundary, no
+  catalog-lookup failures under contention).
+- All 80 result sets are the fixture's dimensions, `id` and `region` on
+  table `a` (each cursor sees the same rows in the absence of concurrent
+  writers).
+- Wall-clock duration is under 30 s (catches reads becoming serialised behind
+  a shared lock).
 
 Exit codes:
     0 = test passed
@@ -92,10 +85,8 @@ def worker(
     gate: threading.Event,
 ) -> None:
     # Each thread shares the master's DB instance via .cursor() (own
-    # connection state, same underlying Database). After Plan 05 the
-    # extension's read-side TFs open their own per-call Connection
-    # inside the C++ bind callback — no long-lived extension-owned
-    # duckdb_connection is shared between these 8 threads.
+    # connection state, same underlying Database). The read runs in each
+    # cursor's own context; the extension shares no connection between them.
     gate.wait()
     try:
         for _ in range(CALLS_PER_THREAD):
@@ -160,6 +151,10 @@ def test_concurrent_reads_per_call_conn() -> bool:
                 )
                 return False
             baseline = all_snapshots[0]
+            expected = (("id", "a"), ("region", "a"))
+            if baseline != expected:
+                print(f"FAIL: baseline {baseline!r} is not the fixture's {expected!r}")
+                return False
             for i, snap in enumerate(all_snapshots[1:], start=1):
                 if snap != baseline:
                     print(
@@ -169,8 +164,8 @@ def test_concurrent_reads_per_call_conn() -> bool:
                     )
                     return False
 
-            # 4. Wall budget guard — catches a regression where per-call
-            #    Connection construction becomes serialised behind a shared mutex.
+            # 4. Wall budget guard — catches a regression where reads become
+            #    serialised behind a shared mutex.
             if elapsed > WALL_BUDGET_SECONDS:
                 print(
                     f"FAIL: {NUM_THREADS}×{CALLS_PER_THREAD} concurrent calls took "

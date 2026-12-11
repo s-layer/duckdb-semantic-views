@@ -6,17 +6,16 @@
 """
 Read-only database LOAD regression tests for the semantic_views extension.
 
-Phase 63 (v0.9.0) adds support for `LOAD semantic_views` against a read-only
-DuckDB database. Prior to this milestone, LOAD failed at init_catalog's
-`CREATE SCHEMA IF NOT EXISTS semantic_layer` with DuckDB's read-only error,
-making it impossible to query a previously-defined semantic view from a
-read-only DB (Iceberg snapshots, archival files, etc.).
+`LOAD semantic_views` must work against a read-only DuckDB database, so a
+previously defined semantic view can be queried from a read-only file
+(Iceberg snapshots, archival files, etc.). The catalog schema cannot be
+created there, so a fresh read-only database simply lists no views.
 
 Test scenarios (cover RO-01 through RO-05):
   (a) test_fresh_readonly_empty_list      — fresh read-only file, no
       _definitions table; LOAD succeeds; list_semantic_views() -> [];
       missing-view lookups produce a graceful "does not exist" / "not found"
-      error (substring match — see RESEARCH §4 acceptance flexibility).
+      error (substring match).
       Covers: RO-01, RO-03, RO-04.
   (b) test_bootstrapped_readonly_query_works — bootstrap a view writable,
       close, reopen read-only; LOAD succeeds; list/describe/semantic_view
@@ -26,22 +25,18 @@ Test scenarios (cover RO-01 through RO-05):
       CREATE/DROP/ALTER each fail with DuckDB's "read-only" error.
       Covers: RO-05.
 
-Note on bootstrap-then-RO pattern: scenarios (b) and (c) bootstrap the DB
-in a SUBPROCESS rather than the main process. Phase 62's OverrideContext
-attaches a long-lived catalog connection to DBConfig that keeps the
-DuckDB Database alive past the user's connection close, which prevents
-reopening the same DB read-only in the SAME process (the open hangs on
-the in-process database manager). Real users separate bootstrap and
-read-only phases across process boundaries (CI build vs query runtime),
-so the subprocess pattern reflects realistic usage. The same-process
-RW-then-RO regression is logged in deferred-items.md as a follow-up
-(Phase 64+ candidate).
+Scenarios (b) and (c) bootstrap the database in a subprocess, the way real
+users separate a build step from a read-only query runtime. The in-process
+tests further down reopen the same file read-only in this process, which
+the extension must allow: it holds no connection that keeps the database
+alive after the caller closes it.
 
 Exit codes:
     0 = all tests passed
     1 = at least one test failed
 """
 
+import decimal
 import gc
 import subprocess
 import sys
@@ -325,9 +320,21 @@ def test_bootstrapped_readonly_query_works():
             names = [r[0] for r in ro.execute("SELECT name FROM list_semantic_views()").fetchall()]
             assert names == ["v"], f"expected ['v'], got: {names}"
 
-            # RO-02: describe_semantic_view returns rows.
+            # RO-02: describe_semantic_view returns the view's metadata. The
+            # database name is the file's, so that row is left out.
             desc = ro.execute("FROM describe_semantic_view('v')").fetchall()
-            assert len(desc) > 0, "describe_semantic_view should return metadata rows"
+            assert [r for r in desc if r[3] != "BASE_TABLE_DATABASE_NAME"] == [
+                ("TABLE", "o", "", "BASE_TABLE_SCHEMA_NAME", "main"),
+                ("TABLE", "o", "", "BASE_TABLE_NAME", "orders"),
+                ("TABLE", "o", "", "PRIMARY_KEY", '["id"]'),
+                ("DIMENSION", "region", "o", "TABLE", "o"),
+                ("DIMENSION", "region", "o", "EXPRESSION", "o.region"),
+                ("DIMENSION", "region", "o", "DATA_TYPE", "VARCHAR"),
+                ("METRIC", "total", "o", "TABLE", "o"),
+                ("METRIC", "total", "o", "EXPRESSION", "SUM(o.amount)"),
+                ("METRIC", "total", "o", "DATA_TYPE", "DECIMAL(38,2)"),
+                ("METRIC", "total", "o", "ACCESS_MODIFIER", "PUBLIC"),
+            ], f"got: {desc}"
 
             # RO-02: semantic_view returns aggregated rows.
             rows = ro.execute(
@@ -335,8 +342,10 @@ def test_bootstrapped_readonly_query_works():
                 "  'v', dimensions := ['region'], metrics := ['total']"
                 ") ORDER BY region"
             ).fetchall()
-            regions = {r[0] for r in rows}
-            assert regions == {"EU", "US"}, f"expected {{EU, US}}, got: {regions}"
+            assert rows == [
+                ("EU", decimal.Decimal("200.00")),
+                ("US", decimal.Decimal("150.00")),
+            ], f"got: {rows}"
         finally:
             ro.close()
 
@@ -677,11 +686,10 @@ def test_in_process_bootstrap_then_readonly_show_dimensions():
             assert elapsed < 5.0, f"RO reopen took {elapsed:.2f}s (>=5.0)"
             ro.execute("LOAD semantic_views")
             rows = ro.execute("SHOW SEMANTIC DIMENSIONS IN v").fetchall()
-            assert len(rows) > 0, "SHOW SEMANTIC DIMENSIONS returned no rows"
-            # The dimension we declared is `t1.i AS t1.i` — look for `i`
-            # in the row tuples regardless of column position.
-            assert any("i" in str(r) for r in rows), (
-                f"expected 'i' in SHOW DIMENSIONS rows, got: {rows}"
+            # The dimension declared is `t1.i AS t1.i`. The first column is
+            # the database, named after the file.
+            assert [r[1:] for r in rows] == [("main", "v", "t1", "i", "INTEGER", "[]", "", "[]")], (
+                f"got: {rows}"
             )
         finally:
             ro.close()
@@ -715,10 +723,12 @@ def test_in_process_bootstrap_then_readonly_get_ddl():
             # get_ddl takes (kind, name) — kind 'SEMANTIC_VIEW' selects
             # the semantic-view DDL emitter.
             ddl = ro.execute("SELECT get_ddl('SEMANTIC_VIEW', 'v')").fetchone()[0]
-            assert "CREATE OR REPLACE SEMANTIC VIEW" in ddl, (
-                f"expected CREATE OR REPLACE SEMANTIC VIEW in ddl, got: {ddl}"
-            )
-            assert "v" in ddl, f"expected view name 'v' in ddl, got: {ddl}"
+            assert ddl == (
+                "CREATE OR REPLACE SEMANTIC VIEW v AS\n"
+                "TABLES (\n    t1 AS t PRIMARY KEY (i)\n)\n"
+                "DIMENSIONS (\n    t1.i AS t1.i\n)\n"
+                "METRICS (\n    t1.c AS COUNT(*)\n)\n"
+            ), f"got: {ddl!r}"
         finally:
             ro.close()
 

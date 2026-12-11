@@ -4,10 +4,10 @@
 # requires-python = ">=3.10"
 # ///
 """
-Concurrent per-call Connection writes regression (Phase 65.1 Plan 05, WR-04).
+Concurrent semantic-view DDL writes.
 
-Companion to ``test_concurrent_reads_per_call_conn.py`` covering the writes
-side of the per-call Connection model introduced in Phase 65. N threads
+Companion to ``test_concurrent_reads_per_call_conn.py`` covering the write
+side: every DDL statement runs on the caller's connection. N threads
 each cycle through a mix of ``CREATE SEMANTIC VIEW IF NOT EXISTS``,
 ``DROP SEMANTIC VIEW IF EXISTS``, and ``ALTER SEMANTIC VIEW ... SET COMMENT``
 on **overlapping** view names (``v_0`` .. ``v_3``) so 8 threads contend on
@@ -50,7 +50,7 @@ The test asserts:
    nowhere). Exact equality is intentionally NOT asserted — race ordering
    means a thread's CREATE may be followed by another thread's DROP, so
    the strict invariant is "no spurious rows", not "exactly the union
-   minus drops" (researcher Pitfall 4 / Assumption A4).
+   minus drops".
 
 Exit codes:
     0 = test passed

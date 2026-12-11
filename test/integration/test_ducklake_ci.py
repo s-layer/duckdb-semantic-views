@@ -204,11 +204,9 @@ def run_tests() -> None:
                 )
                 """
             ).fetchall()
-            assert len(result) > 0, "Expected at least one row"
-            store_ids = {row[0] for row in result}
-            assert len(store_ids) >= 2, f"Expected at least 2 distinct store_ids, got: {store_ids}"
+            # Store 1 has orders 1, 3 and 5; store 2 has orders 2 and 4.
+            assert sorted(result) == [(1, 3), (2, 2)], f"got: {result}"
             print(f"  Result: {result}")
-            print(f"  Store IDs found: {store_ids}")
             print("  PASS: Query returned correct results")
             passed += 1
         except Exception as e:
@@ -231,7 +229,8 @@ def run_tests() -> None:
             order_count = int(result[0][0])
             assert order_count == 5, f"Expected 5 rows (all synthetic rows), got {order_count}"
             total_revenue = result[0][1]
-            assert total_revenue, f"Expected positive total_revenue, got {total_revenue}"
+            # 1080 + 2160 + 540 + 1620 + 864
+            assert total_revenue == 6264, f"Expected total_revenue 6264, got {total_revenue}"
             print(f"  Total orders: {order_count}, Total revenue: {total_revenue}")
             print("  PASS: Global aggregate returned correct results")
             passed += 1
@@ -298,35 +297,13 @@ def run_tests() -> None:
                 )
                 """
             ).fetchall()
-            assert len(result) > 0, "Expected at least one row"
-
-            # DuckDB >= 1.5.0: date_trunc returns TIMESTAMP (datetime.datetime).
-            # DuckDB < 1.5.0: date_trunc on DATE returned DATE (datetime.date).
-            # Accept both datetime.date and datetime.datetime for forward compat.
-            for row in result:
-                assert isinstance(row[0], (datetime.date, datetime.datetime)), (
-                    f"Expected datetime.date or datetime.datetime for ordered_at, got "
-                    f"{type(row[0]).__name__}: {row[0]!r}"
-                )
-
-            # Normalize all values to datetime.datetime for comparison.
-            # datetime.date(2024,1,15) -> datetime.datetime(2024,1,15,0,0)
-            dates = set()
-            for row in result:
-                val = row[0]
-                if isinstance(val, datetime.datetime):
-                    dates.add(val)
-                else:
-                    dates.add(datetime.datetime(val.year, val.month, val.day))
-
-            # 5 rows with 3 distinct dates:
-            #   2024-01-15: 2 rows -> 1 group
-            #   2024-02-10: 2 rows -> 1 group
-            #   2024-03-05: 1 row  -> 1 group
-            assert datetime.datetime(2024, 1, 15) in dates, f"Expected 2024-01-15 in {dates}"
-            assert datetime.datetime(2024, 2, 10) in dates, f"Expected 2024-02-10 in {dates}"
-            assert datetime.datetime(2024, 3, 5) in dates, f"Expected 2024-03-05 in {dates}"
-            assert len(result) == 3, f"Expected 3 distinct day groups, got {len(result)}: {result}"
+            # date_trunc returns TIMESTAMP. 5 rows over 3 days: 2024-01-15 (2),
+            # 2024-02-10 (2), 2024-03-05 (1).
+            assert sorted(result) == [
+                (datetime.datetime(2024, 1, 15), 2),
+                (datetime.datetime(2024, 2, 10), 2),
+                (datetime.datetime(2024, 3, 5), 1),
+            ], f"got: {result}"
 
             print(f"  Date dimension rows: {result}")
             print("  PASS: ordered_at returns date/datetime values with correct day truncation")
