@@ -62,15 +62,33 @@ fn owner<'a>(
     }
 }
 
+/// Which list of the definition a member is declared in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MemberKind {
+    Dimension,
+    Fact,
+    Metric,
+}
+
+impl std::fmt::Display for MemberKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Dimension => "dimension",
+            Self::Fact => "fact",
+            Self::Metric => "metric",
+        })
+    }
+}
+
 /// Each member as `(name, table, kind)`, its table as [`owner`] gives it:
 /// the dimensions, then the facts, then the metrics, each in declared order.
-pub(crate) fn members(def: &SemanticViewDefinition) -> Vec<(&str, Option<&str>, &'static str)> {
+pub(crate) fn members(def: &SemanticViewDefinition) -> Vec<(&str, Option<&str>, MemberKind)> {
     let dims = def.dimensions.iter().map(|d| {
         let lod = crate::graph::lod::is_lod_dimension(d);
         (
             d.name.as_str(),
             owner(def, d.source_table.as_deref(), lod),
-            "dimension",
+            MemberKind::Dimension,
         )
     });
     let facts = def.facts.iter().map(|f| {
@@ -78,14 +96,14 @@ pub(crate) fn members(def: &SemanticViewDefinition) -> Vec<(&str, Option<&str>, 
         (
             f.name.as_str(),
             owner(def, f.source_table.as_deref(), lod),
-            "fact",
+            MemberKind::Fact,
         )
     });
     let metrics = def.metrics.iter().map(|m| {
         (
             m.name.as_str(),
             owner(def, m.source_table.as_deref(), true),
-            "metric",
+            MemberKind::Metric,
         )
     });
     dims.chain(facts).chain(metrics).collect()
@@ -98,8 +116,7 @@ struct Holder {
     table: String,
     /// The member's internal name, quoted: `"o.region"`.
     internal: String,
-    /// `dimension`, `fact` or `metric`.
-    kind: &'static str,
+    kind: MemberKind,
 }
 
 /// What reads an expression, which decides which names in it are members.
@@ -120,10 +137,10 @@ enum Reader {
 impl Reader {
     /// Whether this reader reads a reference to a member of `kind` as that
     /// member.
-    fn reads(self, kind: &str) -> bool {
+    fn reads(self, kind: MemberKind) -> bool {
         match self {
             Self::Members | Self::Metric => true,
-            Self::Dimension => kind != "metric",
+            Self::Dimension => kind != MemberKind::Metric,
         }
     }
 }
@@ -133,7 +150,7 @@ enum Lowered {
     /// As written: it names no shared member.
     Keep,
     /// This text in place of the reference, which names a member of `kind`.
-    To { text: String, kind: &'static str },
+    To { text: String, kind: MemberKind },
     /// A bare shared name the reader cannot place (its name key).
     Ambiguous(String),
     /// A member's internal name written as one identifier (as written),
@@ -165,7 +182,7 @@ impl SharedNames {
     /// The shared names of `def`, or `None` when no name is on two tables.
     #[must_use]
     pub fn of(def: &SemanticViewDefinition) -> Option<Self> {
-        let mut by_name: HashMap<String, BTreeMap<String, (String, String, &'static str)>> =
+        let mut by_name: HashMap<String, BTreeMap<String, (String, String, MemberKind)>> =
             HashMap::new();
         for (name, table, kind) in members(def) {
             let Some(table) = table else { continue };

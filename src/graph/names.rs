@@ -68,7 +68,8 @@ pub fn validate_name_uniqueness(def: &SemanticViewDefinition) -> Result<(), Pars
 /// names; [`validate_name_uniqueness`] then holds on the lowered definition.
 pub fn validate_member_names(def: &SemanticViewDefinition) -> Result<(), ParseError> {
     let members = crate::expand::members_with_tables(def);
-    let mut seen: HashMap<(Option<String>, String), (&str, &str)> = HashMap::new();
+    let mut seen: HashMap<(Option<String>, String), (crate::expand::MemberKind, &str)> =
+        HashMap::new();
     for &(name, table, kind) in &members {
         let key = (
             table.map(crate::ident::normalize_ident_part),
@@ -93,7 +94,7 @@ pub fn validate_member_names(def: &SemanticViewDefinition) -> Result<(), ParseEr
             other_table.is_some() && crate::ident::normalize_ident_part(other) == key
         });
         if let Some((other, Some(other_table), other_kind)) = clash {
-            let what = if kind == "metric" {
+            let what = if kind == crate::expand::MemberKind::Metric {
                 "derived metric".to_string()
             } else {
                 format!("{kind} declared without a table")

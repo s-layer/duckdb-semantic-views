@@ -39,15 +39,15 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+use super::shared_names::MemberKind;
 use crate::expr_tokens::{scan_function_heads, scan_references, subquery_spans, IdentRef};
 use crate::ident::normalize_ident_part;
 use crate::model::SemanticViewDefinition;
 use crate::query::expr_items::{is_local_name, is_not_a_column, lambda_scopes};
 
-/// One member expression the rule applies to: its kind and name for a
-/// message, its table's alias as stored, and its expression.
+/// One member expression the rule applies to: its name for a message, its
+/// table's alias as stored, and its expression.
 struct MemberExpr<'a> {
-    kind: &'static str,
     name: &'a str,
     table: &'a str,
     expr: &'a str,
@@ -64,6 +64,14 @@ enum Slot {
 }
 
 impl Slot {
+    fn kind(self) -> MemberKind {
+        match self {
+            Slot::Fact(_) => MemberKind::Fact,
+            Slot::Dimension(_) => MemberKind::Dimension,
+            Slot::Metric(_) => MemberKind::Metric,
+        }
+    }
+
     fn metric(self) -> Option<usize> {
         match self {
             Slot::Metric(i) => Some(i),
@@ -80,7 +88,6 @@ impl Slot {
 fn member_exprs(def: &SemanticViewDefinition) -> impl Iterator<Item = MemberExpr<'_>> {
     let facts = def.facts.iter().enumerate().filter_map(|(i, f)| {
         Some(MemberExpr {
-            kind: "fact",
             name: &f.name,
             table: f.source_table.as_deref()?,
             expr: &f.expr,
@@ -89,7 +96,6 @@ fn member_exprs(def: &SemanticViewDefinition) -> impl Iterator<Item = MemberExpr
     });
     let dims = def.dimensions.iter().enumerate().filter_map(|(i, d)| {
         Some(MemberExpr {
-            kind: "dimension",
             name: &d.name,
             table: d.source_table.as_deref()?,
             expr: &d.expr,
@@ -103,7 +109,6 @@ fn member_exprs(def: &SemanticViewDefinition) -> impl Iterator<Item = MemberExpr
         .filter(|(_, m)| !m.is_window())
         .filter_map(|(i, m)| {
             Some(MemberExpr {
-                kind: "metric",
                 name: &m.name,
                 table: m.source_table.as_deref()?,
                 expr: &m.expr,
@@ -223,8 +228,9 @@ impl<'n> Members<'n> {
             names,
             table: normalize_ident_part(m.table),
             own_columns: own_columns.clone(),
-            own: (m.kind == "fact").then(|| normalize_ident_part(m.name)),
-            own_dimension: (m.kind == "dimension").then(|| normalize_ident_part(m.name)),
+            own: matches!(m.slot, Slot::Fact(_)).then(|| normalize_ident_part(m.name)),
+            own_dimension: matches!(m.slot, Slot::Dimension(_))
+                .then(|| normalize_ident_part(m.name)),
             metric_spans: m
                 .slot
                 .metric()
@@ -423,7 +429,7 @@ pub(crate) fn check_bare_columns(
                  table '{other}', but a {kind} expression may only reference columns of its \
                  own table ('{own_table}'). To use a value from another table, define a FACT on \
                  that table and reference the fact by name (e.g. '{other}.<fact_name>').",
-                kind = m.kind,
+                kind = m.slot.kind(),
                 name = m.name,
                 raw = r.raw,
                 own_table = m.table,
