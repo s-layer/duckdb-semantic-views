@@ -38,8 +38,8 @@
 //! [`plan`] returns `None` — leaving the base-anchored path and its fan-trap
 //! fence exactly as they were — unless the query BOTH needs per-grain treatment
 //! (a base-anchored `FROM` would inflate it) AND is eligible for it. So
-//! single-grain SQL is byte-identical to v0.11.0, and the shapes per-grain
-//! cannot define keep their v0.11.0 error:
+//! single-grain SQL is unchanged, and the shapes per-grain cannot define keep
+//! the base-anchored path's error:
 //!
 //! - a dimension **below** a metric's grain (the metric's rows genuinely fan
 //!   across the dimension's values) — `FanTrap`, raised by the fence;
@@ -50,11 +50,12 @@
 //!   emit the dimension against it, matching the base-anchored path.
 //!
 //!   Without that context the query is still declined, and the rescue is
-//!   deliberately narrow — it covers a queried DIMENSION's own table only. A
-//!   `where_clause` member on a role-played table, a metric's own grain table, or
-//!   a table reachable only *through* a role-played one are all still declined:
-//!   only a dimension's expression is rewritten to the scoped alias, so nothing
-//!   else can say which role it means without guessing.
+//!   deliberately narrow. It covers a queried DIMENSION's own table, and a
+//!   `where_clause` member's table when every metric reads it on one role
+//!   (TECH-DEBT #111: the predicate is rewritten to name that role). A metric's
+//!   own grain table, or a table reachable only *through* a role-played one,
+//!   are still declined: nothing else can say which role it means without
+//!   guessing.
 //!
 //!   Note the scope: this is asked of the QUERY, not the definition, so a
 //!   definition that declares role-playing somewhere does not lose per-grain
@@ -98,7 +99,7 @@ fn column_ref(group: usize, column: &str) -> String {
 /// The internal alias of the `i`th queried dimension inside every grain CTE.
 /// Positional rather than the dimension's own name so a declared name can never
 /// collide with the join keys (or with a metric column) inside the CTE.
-fn dim_column(index: usize) -> String {
+pub(super) fn dim_column(index: usize) -> String {
     format!("__sv_d{index}")
 }
 
@@ -427,10 +428,12 @@ fn partition_metrics(
         let using = paths.as_ref().and_then(|p| hop_using(def, met, p));
         match (grains.len(), roles, paths, using) {
             (1, Some(roles), Some(paths), Some(using)) => {
+                // A metric missing from the map is a planner bug: decline, and
+                // the base-anchored path reports it
+                // (`ExpandError::UnresolvedMetricExpression`).
                 let expr = resolved_exprs
                     .get(&crate::ident::normalize_ident_part(&met.name))
-                    .cloned()
-                    .unwrap_or_else(|| met.expr.clone());
+                    .cloned()?;
                 let (group, column) = partition.push(
                     &grains[0],
                     &roles,
@@ -1520,16 +1523,13 @@ fn render_snapshot_group(
             scoped_alias: None,
         })
         .collect();
-    let dim_aliases: Vec<String> = (0..resolved_dims.len())
-        .map(|d| quote_ident(&dim_column(d)))
-        .collect();
     let mets = group_metrics(def, group);
 
     let block = super::semi_additive::build_snapshot_block(
         view_name,
         def,
         &rdims,
-        &dim_aliases,
+        super::semi_additive::DimAlias::Positional,
         &mets,
         resolved_exprs,
         where_clause,
@@ -2314,6 +2314,21 @@ mod tests {
         assert_eq!(
             coalesced_key(2, 1),
             r#"COALESCE("__sv_grain_0"."__sv_d1", "__sv_grain_1"."__sv_d1")"#
+        );
+    }
+
+    /// A metric missing from the resolved-expression map is a planner bug. The
+    /// partition must decline rather than carry the metric's raw stored
+    /// expression into a grain CTE, where it would lose fact inlining, the SG-8
+    /// `COUNT(*)` rewrite and the phantom-row guard (EXP-6, EXP-24). Declining
+    /// hands the query to the base-anchored path, which reports the miss.
+    #[test]
+    fn partition_metrics_declines_metric_missing_from_resolved_map() {
+        let def = crate::expand::test_helpers::minimal_def("o", "d", "d", "m", "SUM(x)");
+        let mets: Vec<&Metric> = def.metrics.iter().collect();
+        assert!(
+            partition_metrics(&def, &mets, &HashMap::new(), "o", &[], &[]).is_none(),
+            "a metric with no resolved expression must not be partitioned on its raw text"
         );
     }
 }

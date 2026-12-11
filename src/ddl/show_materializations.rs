@@ -90,7 +90,8 @@ pub unsafe extern "C" fn sv_show_semantic_materializations_all_bind_rust(
                     rows.push(r.into_cells());
                 }
             }
-            rows.sort_by(|a, b| a[2].cmp(&b[2]).then_with(|| a[3].cmp(&b[3])));
+            // Schema first, so two views of one name do not interleave.
+            rows.sort_by(|a, b| (&a[1], &a[2], &a[3]).cmp(&(&b[1], &b[2], &b[3])));
             serialize_varchar_rows(&rows)
         },
     )

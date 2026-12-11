@@ -11,6 +11,7 @@
 //! The view is one table of (book, country) rows, so a book with authors in
 //! two countries has two rows; that is W5's shape without the bridge.
 
+use super::test_helpers::{table_of, text_rows};
 use super::*;
 use crate::model::{
     Dimension, Metric, NullsOrder, SemanticViewDefinition, SortOrder, TableRef, WindowOrderBy,
@@ -138,41 +139,7 @@ fn rows(dims: &[&str], mets: &[&str]) -> Vec<Vec<String>> {
         metrics: mets.iter().map(|m| MetricName::new(*m)).collect(),
     };
     let sql = expand("wv", &view(), &request).unwrap_or_else(|e| panic!("{e}"));
-    let con = db();
-    let mut stmt = con
-        .prepare(&sql)
-        .unwrap_or_else(|e| panic!("emitted SQL must bind, got: {e}\nSQL:\n{sql}"));
-    let mut out: Vec<Vec<String>> = stmt
-        .query_map([], |r| {
-            let n = r.as_ref().column_count();
-            (0..n)
-                .map(|i| {
-                    let v: duckdb::types::Value = r.get(i)?;
-                    Ok(match v {
-                        duckdb::types::Value::Null => "NULL".to_string(),
-                        duckdb::types::Value::Text(s) => s,
-                        other => format!("{other:?}")
-                            .trim_start_matches(|c: char| c.is_alphabetic())
-                            .trim_matches(|c| c == '(' || c == ')')
-                            .to_string(),
-                    })
-                })
-                .collect()
-        })
-        .expect("query runs")
-        .map(Result::unwrap)
-        .collect();
-    out.sort();
-    out
-}
-
-fn table_of(text: &[&[&str]]) -> Vec<Vec<String>> {
-    let mut out: Vec<Vec<String>> = text
-        .iter()
-        .map(|row| row.iter().map(|c| (*c).to_string()).collect())
-        .collect();
-    out.sort();
-    out
+    text_rows(&db(), &sql)
 }
 
 /// W2 (the window alone): a running total over the titles.

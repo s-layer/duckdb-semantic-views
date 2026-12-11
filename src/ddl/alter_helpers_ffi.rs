@@ -51,8 +51,8 @@ use std::panic::AssertUnwindSafe;
 ///
 /// # Parameters
 ///
-/// * `content_ptr`/`content_len` — YAML bytes (the result of `read_text` on
-///   the user-supplied file path). Validated as UTF-8 here; non-UTF-8
+/// * `content_ptr`/`content_len` — YAML bytes (the user-supplied file, read
+///   through `DuckDB`'s `FileSystem` API). Validated as UTF-8 here; non-UTF-8
 ///   returns rc=1.
 /// * `name_ptr`/`name_len` — bare view name (the identifier after `CREATE
 ///   SEMANTIC VIEW`). Must be valid UTF-8.
@@ -82,7 +82,7 @@ use std::panic::AssertUnwindSafe;
 ///   empty name returns rc=1.
 /// * `comment_ptr` may be null when `comment_len == 0`.
 /// * `out_ptr` / `out_len` must point to writable slots, or be null (in
-///   which case the success buffer is leaked — defensive only).
+///   which case the success buffer is dropped).
 /// * `error_buf` must point to `error_buf_len` writable bytes.
 #[cfg(feature = "extension")]
 #[no_mangle]

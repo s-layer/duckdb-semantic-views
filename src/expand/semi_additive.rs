@@ -131,10 +131,9 @@ fn na_dim_scoped_alias(
 /// Each NA dim is resolved to its dimension key via [`na_dim_match_key`] so a
 /// dotted/quoted NA reference matches the queried dimension it names (#30).
 ///
-/// This is THE routing predicate — shared by `expand()` (CTE dispatch),
-/// `expand_semi_additive` (per-metric classification), and the fan-trap check
-/// (which must skip exactly the metrics that take the CTE path, SG-6) so the
-/// three cannot drift.
+/// This is THE routing predicate, shared by `expand()` (CTE dispatch), the
+/// per-grain planner and `expand_semi_additive` (per-metric classification), so
+/// they cannot drift.
 pub(super) fn is_active_semi_additive(
     def: &SemanticViewDefinition,
     met: &Metric,
@@ -147,10 +146,6 @@ pub(super) fn is_active_semi_additive(
             .any(|na| !queried_dim_keys.contains(&na_dim_match_key(def, &na.dimension)))
 }
 
-/// Generate CTE-based expansion SQL for queries containing semi-additive metrics.
-///
-/// Called from `expand()` when `has_active_semi_additive` is true.
-/// Receives already-resolved dims, metrics, expressions, and scoped aliases.
 /// The two halves of a snapshot computation, ready for either caller.
 ///
 /// [`expand_semi_additive`] assembles them as
@@ -195,11 +190,30 @@ pub(super) enum SnapshotFrom<'a> {
     },
 }
 
+/// How the snapshot's inner SELECT names each dimension column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DimAlias {
+    /// By the dimension's stored name: the base-anchored path, whose outer
+    /// SELECT references the alias directly.
+    StoredName,
+    /// By its position (`__sv_d{i}`): a grain CTE, where a declared name could
+    /// collide with the join keys or a metric column.
+    Positional,
+}
+
+impl DimAlias {
+    /// The already-quoted alias of the `index`th dimension, `dim`.
+    fn of(self, index: usize, dim: &crate::model::Dimension) -> String {
+        match self {
+            Self::StoredName => quote_stored_ident(&dim.name),
+            Self::Positional => quote_ident(&super::per_grain::dim_column(index)),
+        }
+    }
+}
+
 /// Build both halves of the snapshot for `resolved_mets`.
 ///
-/// `dim_aliases[i]` is the already-quoted alias the `i`th dimension takes in the
-/// inner SELECT — the stored name for the base-anchored path, `__sv_d{i}` for a
-/// grain CTE. `from` is the base table, or a metric's own grain when
+/// `dim_alias` says how the inner SELECT names each dimension. `from` is the base table, or a metric's own grain when
 /// [`super::per_grain::snapshot_cte_anchor`] found a safe one or the per-grain
 /// planner gave the snapshot its own group.
 #[allow(clippy::too_many_arguments)]
@@ -207,21 +221,12 @@ pub(super) fn build_snapshot_block(
     view_name: &str,
     def: &SemanticViewDefinition,
     resolved_dims: &[ResolvedDim],
-    dim_aliases: &[String],
+    dim_alias: DimAlias,
     resolved_mets: &[&Metric],
     resolved_exprs: &HashMap<String, String>,
     where_clause: Option<&super::where_clause::ResolvedWhere>,
     from: &SnapshotFrom<'_>,
 ) -> Result<SnapshotBlock, ExpandError> {
-    // `dim_aliases` is positionally parallel to `resolved_dims`; state it here so
-    // a caller that builds the two separately fails on this line rather than on
-    // an opaque index panic inside the column emitter.
-    debug_assert_eq!(
-        resolved_dims.len(),
-        dim_aliases.len(),
-        "dim_aliases must be parallel to resolved_dims"
-    );
-
     // Canonical keys (quote-stripped + folded) so a quoted stored dim name
     // matches, and so a dotted/quoted NA reference resolves against it (#30).
     let queried_dim_keys: HashSet<String> = resolved_dims
@@ -251,7 +256,7 @@ pub(super) fn build_snapshot_block(
     // Dimension columns (returns the rendered dimension EXPRESSIONS the RANK()
     // window clauses must repeat, never the aliases — E-1).
     let dim_cte_exprs =
-        push_cte_dimension_columns(resolved_dims, dim_aliases, &mut cte_select_items, def);
+        push_cte_dimension_columns(resolved_dims, dim_alias, &mut cte_select_items, def);
 
     // Metric raw columns -- the validated inner expression of each metric's
     // aggregate call (decomposed above).
@@ -477,6 +482,10 @@ fn scoped_na_path<'a>(
     None
 }
 
+/// Generate CTE-based expansion SQL for queries containing semi-additive metrics.
+///
+/// Called from `expand()` when a queried metric is an active semi-additive one.
+/// Receives already-resolved dims, metrics, expressions, and scoped aliases.
 pub(super) fn expand_semi_additive(
     view_name: &str,
     def: &SemanticViewDefinition,
@@ -486,17 +495,11 @@ pub(super) fn expand_semi_additive(
     where_clause: Option<&super::where_clause::ResolvedWhere>,
     from: &SnapshotFrom<'_>,
 ) -> Result<String, ExpandError> {
-    // The base-anchored path names each dimension column by its stored name, so
-    // the outer SELECT can reference the alias directly.
-    let dim_aliases: Vec<String> = resolved_dims
-        .iter()
-        .map(|rd| quote_stored_ident(&rd.dim.name))
-        .collect();
     let block = build_snapshot_block(
         view_name,
         def,
         resolved_dims,
-        &dim_aliases,
+        DimAlias::StoredName,
         resolved_mets,
         resolved_exprs,
         where_clause,
@@ -576,10 +579,8 @@ fn decompose_metrics(
         .map_or_else(String::new, |m| m.name.clone());
     let mut decomposed: Vec<(String, String)> = Vec::with_capacity(resolved_mets.len());
     for met in resolved_mets {
-        let resolved_expr = resolved_exprs
-            .get(&crate::ident::normalize_ident_part(&met.name))
-            .cloned()
-            .unwrap_or_else(|| met.expr.clone());
+        let resolved_expr =
+            super::facts::resolved_metric_expr(view_name, resolved_exprs, met)?.to_string();
         match parse_snapshot_aggregate(&resolved_expr) {
             Ok(parts) => decomposed.push(parts),
             Err(reason) => {
@@ -617,13 +618,11 @@ fn decompose_metrics(
 /// column and produced wrong snapshot sums (E-1, code-review 2026-07-11). The
 /// standard path defends against the same shadowing with GROUP BY ordinals;
 /// this is the CTE-path equivalent.
-/// `dim_aliases[i]` is the already-quoted alias for the `i`th dimension. The
-/// base-anchored caller passes the stored dimension name; the per-grain planner
-/// passes its positional `__sv_d{i}` column, which is why this is a parameter
-/// rather than derived from the dimension.
+/// `dim_alias` names each dimension's column: by its stored name on the
+/// base-anchored path, by position in a grain CTE.
 fn push_cte_dimension_columns(
     resolved_dims: &[ResolvedDim],
-    dim_aliases: &[String],
+    dim_alias: DimAlias,
     cte_select_items: &mut Vec<String>,
     def: &SemanticViewDefinition,
 ) -> Vec<String> {
@@ -636,7 +635,7 @@ fn push_cte_dimension_columns(
                 base_expr = super::join_resolver::rewrite_to_scoped_alias(&base_expr, st, scoped);
             }
         }
-        let item = SelectItem::new(base_expr, dim.output_type.clone(), dim_aliases[idx].clone());
+        let item = SelectItem::new(base_expr, dim.output_type.clone(), dim_alias.of(idx, dim));
         cte_select_items.push(format!("        {}", item.render()));
         // The window PARTITION/ORDER clauses must repeat this EXPRESSION, never
         // the select alias (E-1) -- see the doc comment.
@@ -1264,7 +1263,10 @@ mod tests {
     use crate::expand::{expand, DimensionName, ExpandError, MetricName, QueryRequest};
     use crate::model::{NullsOrder, SortOrder};
 
-    use super::{find_matching_paren, get_rn_column_for_metric, parse_snapshot_aggregate, NaGroup};
+    use super::{
+        decompose_metrics, find_matching_paren, get_rn_column_for_metric, parse_snapshot_aggregate,
+        NaGroup,
+    };
 
     /// EXP-18 (code review 2026-08-04): a metric index belonging to NO NA group
     /// used to get `"__sv_rn"` back under a bare `// fallback` comment — group
@@ -2939,5 +2941,22 @@ mod tests {
         // The RANK lives in the CTE's select list, so a WHERE in the same CTE
         // is evaluated first -- the filter decides which rows compete.
         assert!(cte.contains("RANK() OVER"), "RANK stays in the CTE: {cte}");
+    }
+
+    /// A metric missing from the resolved-expression map is a planner bug. The
+    /// decomposition must report it, not fall back to the metric's raw stored
+    /// expression: that text has no facts inlined, no SG-8 `COUNT(*)` rewrite
+    /// and no phantom-row guard, so the query would bind and return a wrong
+    /// number (the EXP-6 and EXP-24 failure shape).
+    #[test]
+    fn decompose_metrics_rejects_metric_missing_from_resolved_map() {
+        let def = minimal_def("o", "d", "d", "m", "SUM(x)");
+        let mets: Vec<&crate::model::Metric> = def.metrics.iter().collect();
+        let err = decompose_metrics("v", &mets, &std::collections::HashMap::new(), &|_| false)
+            .expect_err("a metric with no resolved expression must not emit its raw text");
+        assert!(
+            err.to_string().contains("has no resolved expression"),
+            "unexpected error: {err}"
+        );
     }
 }

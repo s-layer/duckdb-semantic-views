@@ -82,7 +82,7 @@ memory	main	v	o	cust_tier	VARCHAR	[]	(empty)	[]
 query TTTTTTTT nosort
 SHOW SEMANTIC METRICS STARTS WITH 'total' LIMIT 1
 ----
-memory	main	product_sv	o	total	HUGEINT	[]	(empty)
+memory	dcs_sch	sch_sv	o	total	HUGEINT	[]	(empty)
 
 query TTTTTTTT rowsort
 SHOW SEMANTIC METRICS STARTS WITH 'total'

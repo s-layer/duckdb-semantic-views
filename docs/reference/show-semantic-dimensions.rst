@@ -34,7 +34,7 @@ Statement Variants
 ==================
 
 ``SHOW SEMANTIC DIMENSIONS``
-   Returns dimensions across all registered semantic views, sorted by semantic view name and then dimension name.
+   Returns dimensions across all registered semantic views, sorted by schema name, then semantic view name, then dimension name.
 
 ``SHOW SEMANTIC DIMENSIONS IN <name>``
    Returns dimensions for the specified semantic view only, sorted by dimension name. Returns an error if the view does not exist.
@@ -178,7 +178,7 @@ The example tables use ``VARCHAR`` text columns, ``DATE`` dates, ``INTEGER`` qua
 
    SHOW SEMANTIC DIMENSIONS;
 
-Results are sorted by ``semantic_view_name`` then ``name``.
+Results are sorted by ``schema_name``, then ``semantic_view_name``, then ``name``.
 
 **Filter by pattern with LIKE (case-insensitive):**
 

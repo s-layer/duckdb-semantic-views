@@ -94,7 +94,7 @@ Sorting Behavior
 
 **Single-view form (IN):** Results are sorted alphabetically by materialization ``name``.
 
-**Cross-view form (no IN):** Results are sorted alphabetically by ``semantic_view_name`` first, then by materialization ``name`` within each view.
+**Cross-view form (no IN):** Results are sorted alphabetically by ``schema_name``, then ``semantic_view_name``, then materialization ``name``.
 
 
 .. _ref-show-mat-examples:

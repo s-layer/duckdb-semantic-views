@@ -448,9 +448,8 @@ pub(super) fn push_join_clauses(
 /// referenced table); then steps back along a one-to-one relationship, which
 /// do not fan out either; then one step to a table that references the root,
 /// followed by such steps (across a bridge); then any step. The first two are
-/// the paths `fan_trap::find_path` prefers. The third dates from Phase 7.3,
-/// when `find_path` preferred a bridge too; since Phase 7 PR 4c it prefers no
-/// fanning shape over another. The two can differ only for a table reached by
+/// the paths `fan_trap::find_path` prefers; `find_path` prefers no fanning
+/// shape over another. The two can differ only for a table reached by
 /// more than one fanning path, which `multi_path` refuses for a queried
 /// member, so the round only decides which tree is built. With a chain
 /// `o -> c -> r` beside a one-to-one `s -> o` and `s -> r`, walking both kinds

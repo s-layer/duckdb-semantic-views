@@ -1,8 +1,6 @@
 //! Derived-metric (metric-of-metrics) inlining.
 //!
-//! Extracted from `sql_gen.rs`'s `mod tests::phase30_derived_metric_tests` (§6.2 move 6,
-//! code-review 2026-07-11) — behaviour-named files replace the phase-named
-//! archaeology. `use super::*` resolves against `crate::expand`'s re-exports.
+//! `use super::*` resolves against `crate::expand`'s re-exports.
 
 use super::*;
 use crate::expand::facts::{inline_derived_metrics, toposort_facts};

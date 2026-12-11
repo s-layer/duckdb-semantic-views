@@ -190,7 +190,8 @@ fn collect_entities(
 }
 
 /// Cross-view `_all` body: collect `kind` rows over every stored view, sorted
-/// by `(semantic_view_name, name)`.
+/// by `(schema_name, semantic_view_name, name)`, so two views of one name in
+/// different schemas do not interleave.
 fn show_entities_all(kind: EntityKind) -> Result<Vec<u8>, String> {
     let reader = CatalogReader::for_caller()?;
     let entries = reader.list_all()?;
@@ -207,7 +208,7 @@ fn show_entities_all(kind: EntityKind) -> Result<Vec<u8>, String> {
             rows.push(r.into_cells());
         }
     }
-    rows.sort_by(|a, b| a[2].cmp(&b[2]).then_with(|| a[4].cmp(&b[4])));
+    rows.sort_by(|a, b| (&a[1], &a[2], &a[4]).cmp(&(&b[1], &b[2], &b[4])));
     serialize_varchar_rows(&rows)
 }
 

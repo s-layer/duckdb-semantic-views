@@ -1,21 +1,14 @@
-//! Shared building blocks for the SELECT-emitting expansion strategies.
+//! Shared building blocks for the SELECT-emitting expansion strategies (base,
+//! semi-additive, window, materialization), so their common shapes are
+//! defined once.
 //!
-//! §6.2 (code-review 2026-07-11) consolidates the four hand-rolled
-//! SELECT-statement emitters (base, semi-additive, window, materialization)
-//! onto shared pieces so their common shapes are defined once. This module is
-//! grown incrementally, one piece per PR, under the sqllogictest / proptest /
-//! differential oracle.
-//!
-//! First piece: [`SelectItem`], which owns the `[CAST(expr AS type)] AS alias`
-//! rendering the emitters previously inlined at ~11 sites (the `if let
-//! Some(type_str) = ...output_type { format!("CAST(...)") }` idiom). Callers
-//! pass the already-resolved expression (scoped-alias rewrite / fact inlining
+//! [`SelectItem`] owns the `[CAST(expr AS type)] AS alias` rendering. Callers
+//! pass the already-resolved expression (scoped-alias rewrite and fact inlining
 //! done) and the already-quoted output alias; the item owns only the optional
 //! `output_type` CAST wrap and the trailing `AS alias`.
 //!
-//! Also here: the shared [`push_from_base`] (base-table FROM clause) and
-//! [`push_group_by_ordinals`] (ordinal GROUP BY) emit helpers, each previously
-//! copied across the base / CTE strategies.
+//! [`push_from_base`] emits the base-table FROM clause and
+//! [`push_group_by_ordinals`] the ordinal GROUP BY.
 
 use crate::model::SemanticViewDefinition;
 

@@ -1,8 +1,6 @@
 //! PK/FK join resolution and emission during expansion.
 //!
-//! Extracted from `sql_gen.rs`'s `mod tests::phase26_pkfk_expand_tests` (§6.2 move 6,
-//! code-review 2026-07-11) — behaviour-named files replace the phase-named
-//! archaeology. `use super::*` resolves against `crate::expand`'s re-exports.
+//! `use super::*` resolves against `crate::expand`'s re-exports.
 
 use super::*;
 use crate::model::{Dimension, Join, Metric, SemanticViewDefinition, TableRef};
@@ -221,13 +219,8 @@ fn test_pkfk_on_clause_composite() {
     };
     let sql = expand("test", &def, &req).unwrap();
     assert!(
-        sql.contains("\"a\".\"fk1\" = \"b\".\"pk1\""),
-        "First FK/PK pair must appear: {sql}"
-    );
-    assert!(sql.contains("AND"), "Composite ON must use AND: {sql}");
-    assert!(
-        sql.contains("\"a\".\"fk2\" = \"b\".\"pk2\""),
-        "Second FK/PK pair must appear: {sql}"
+        sql.contains("\"a\".\"fk1\" = \"b\".\"pk1\" AND \"a\".\"fk2\" = \"b\".\"pk2\""),
+        "Composite ON must join both FK/PK pairs with AND: {sql}"
     );
 }
 

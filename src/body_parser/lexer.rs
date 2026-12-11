@@ -1,11 +1,9 @@
-//! Token stream over SQL clause text (§6.1 incremental lexer + cursor
-//! migration, code-review 2026-07-11).
+//! Token stream over SQL clause text.
 //!
-//! This is the shared tokenizer the clause parsers are being migrated onto,
-//! one clause per phase (TABLES first). It replaces the family of ad-hoc
-//! quote-state loops and "find keyword anywhere and slice" scanners that let
-//! the P-1/P-2/P-3 silent-discard bug class re-emerge in every new grammar
-//! slot: once identifiers, strings, and punctuation are *tokens*, a keyword
+//! This is the shared tokenizer every clause parser reads through its
+//! `Cursor`. It stands in for ad-hoc quote-state loops and "find keyword
+//! anywhere and slice" scanners, which let the P-1/P-2/P-3 silent-discard bug
+//! class re-emerge in every new grammar slot: once identifiers, strings, and punctuation are *tokens*, a keyword
 //! search can only ever match a real keyword token — never a substring inside
 //! a quoted identifier or a string literal — and a clause parser consumes its
 //! tokens in order, so "text between the name and the constraint" becomes a
@@ -13,7 +11,7 @@
 //!
 //! ## Scope
 //!
-//! The token kinds are exactly what the migrated clauses need today:
+//! The token kinds are exactly what the clause parsers need today:
 //! double-quoted / bare identifiers, single-quoted string literals, and
 //! single-byte symbols. Comment handling deliberately stays upstream in
 //! [`crate::util::blank_sql_comments`] — §6.1 phase 8 (2026-07-15) evaluated

@@ -6,7 +6,7 @@
 //! `LIMIT` suffix of the catalog query ([`build_filter_suffix`]), and words the
 //! error for text left over after them ([`show_unexpected_tokens`]).
 
-use super::DdlKind;
+use super::ShowKind;
 use crate::sql_lit::SqlLit;
 
 /// Build optional WHERE and LIMIT suffix for a SHOW rewrite.
@@ -150,20 +150,14 @@ pub(crate) struct ShowClauses<'a> {
 /// The error for text left over after a SHOW statement's clauses, with the
 /// statement's usage. The grammar productions report a name with whitespace
 /// inside it the same way.
-pub(crate) fn show_unexpected_tokens(kind: DdlKind, rest: &str) -> String {
-    let entity = match kind {
-        DdlKind::Show | DdlKind::ShowTerse => "VIEWS",
-        DdlKind::ShowDimensions => "DIMENSIONS",
-        DdlKind::ShowMetrics => "METRICS",
-        DdlKind::ShowMaterializations => "MATERIALIZATIONS",
-        _ => "FACTS",
-    };
-    let for_metric = if kind == DdlKind::ShowDimensions {
+pub(crate) fn show_unexpected_tokens(kind: ShowKind, rest: &str) -> String {
+    let entity = kind.entity();
+    let for_metric = if kind == ShowKind::ShowDimensions {
         " [FOR METRIC metric_name]"
     } else {
         ""
     };
-    let limit_from = if matches!(kind, DdlKind::Show | DdlKind::ShowTerse) {
+    let limit_from = if matches!(kind, ShowKind::Show | ShowKind::ShowTerse) {
         " [FROM '<name>']"
     } else {
         ""

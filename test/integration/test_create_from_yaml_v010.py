@@ -4,20 +4,15 @@
 # requires-python = ">=3.10"
 # ///
 """
-Integration tests for CREATE SEMANTIC VIEW ... FROM YAML FILE under the
-v0.10.0 read-elimination architecture (Phase 65 Plan 04 -- D-11).
+Integration tests for CREATE SEMANTIC VIEW ... FROM YAML FILE.
 
-Plan 04's rewrite_yaml_file_create no longer reads the YAML file via the
-extension-owned catalog connection. Instead the rewritten INSERT selects
-from the `__sv_compute_create_from_yaml(path, name, kind, comment)`
-helper TF (registered via the C++ Catalog API in cpp/src/shim.cpp). The
-helper's bind callback opens a per-call `Connection(*context.db)`, runs
-`read_text(?)` against the user-supplied path, calls into Rust to parse
-+ enrich + serialize, and returns the metadata-less JSON in a single
-VARCHAR row. The outer INSERT wraps that row with `json_merge_patch` +
-`json_object` to add `created_on` / `database_name` / `schema_name` on
-the caller's connection -- mirroring the non-YAML CREATE path
-byte-for-byte.
+The statement lowers to an INSERT that selects from the
+`__sv_compute_create_from_yaml(path, name, kind, comment)` helper table
+function. Its bind reads the file through DuckDB's `FileSystem` API, calls
+into Rust to parse, check and serialize the definition, and returns the JSON
+in a single VARCHAR row. The outer INSERT adds `created_on` / `database_name`
+/ `schema_name` with `json_merge_patch` on the caller's connection, as the
+inline CREATE does.
 
 Test surface:
   T1: Plain CREATE FROM YAML FILE populates _definitions; metadata fields
@@ -29,8 +24,8 @@ Test surface:
   T5: Malformed YAML surfaces a parse error from the Rust FFI helper.
   T6: A 2 MiB YAML file is rejected with the YAML_SIZE_CAP error.
   T7: BEGIN / CREATE FROM YAML FILE / ROLLBACK -- view does NOT persist
-      (D-21 transactional invariant; helper TF runs inside the outer
-      INSERT's bind on the caller's connection).
+      (the helper TF runs inside the outer INSERT's bind on the caller's
+      connection, in its transaction).
   T8: get_ddl round-trip: re-parse the emitted DDL produces an equivalent
       view (uses an OR REPLACE shape so we don't trip the
       already-exists guard during the round-trip).
@@ -176,6 +171,8 @@ def test_plain_create_from_yaml_file():
 
 
 def test_or_replace_replaces_definition():
+    import duckdb
+
     with tempfile.TemporaryDirectory() as tmp:
         db = str(Path(tmp) / "t2.duckdb")
         y1 = str(Path(tmp) / "v1.yaml")
@@ -197,10 +194,10 @@ def test_or_replace_replaces_definition():
 
             try:
                 conn.execute("SELECT c FROM semantic_view('v', metrics := ['c'])")
+            except duckdb.Error as e:
+                assert "unknown metric 'c'. Available: [total]" in str(e), str(e)
+            else:
                 raise AssertionError("expected error -- old metric c should be gone")
-            except Exception as e:
-                # Either "unknown metric" or similar -- accept any error here.
-                assert "c" in str(e).lower() or "metric" in str(e).lower(), str(e)
         finally:
             conn.close()
 

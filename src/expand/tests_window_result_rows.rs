@@ -12,6 +12,7 @@
 //! They pin ROWS: the generated SQL runs against an in-memory DuckDB, one test
 //! per case so each reports on its own.
 
+use super::test_helpers::{table_of, text_rows};
 use super::*;
 use crate::model::{
     Cardinality, Dimension, Join, Metric, SemanticViewDefinition, TableRef, WindowOrderBy,
@@ -240,41 +241,7 @@ fn req(dims: &[&str], mets: &[&str], where_clause: Option<&str>) -> QueryRequest
 
 /// Every row of `sql`, each column rendered as text (`NULL` for a NULL), sorted.
 fn rows(sql: &str) -> Vec<Vec<String>> {
-    let con = db();
-    let mut stmt = con
-        .prepare(sql)
-        .unwrap_or_else(|e| panic!("emitted SQL must bind, got: {e}\nSQL:\n{sql}"));
-    let mut out: Vec<Vec<String>> = stmt
-        .query_map([], |r| {
-            let n = r.as_ref().column_count();
-            (0..n)
-                .map(|i| {
-                    let v: duckdb::types::Value = r.get(i)?;
-                    Ok(match v {
-                        duckdb::types::Value::Null => "NULL".to_string(),
-                        duckdb::types::Value::Text(s) => s,
-                        other => format!("{other:?}")
-                            .trim_start_matches(|c: char| c.is_alphabetic())
-                            .trim_matches(|c| c == '(' || c == ')')
-                            .to_string(),
-                    })
-                })
-                .collect()
-        })
-        .expect("query runs")
-        .map(Result::unwrap)
-        .collect();
-    out.sort();
-    out
-}
-
-fn table_of(text: &[&[&str]]) -> Vec<Vec<String>> {
-    let mut out: Vec<Vec<String>> = text
-        .iter()
-        .map(|row| row.iter().map(|c| (*c).to_string()).collect())
-        .collect();
-    out.sort();
-    out
+    text_rows(&db(), sql)
 }
 
 /// Assert `request` gives `expected` on `view` in every `TABLES` order.
@@ -481,9 +448,11 @@ fn a_window_over_a_private_metric_is_queryable() {
     );
     let mut private = books([0, 1, 2]);
     private.metrics[0].access = crate::model::AccessModifier::Private;
+    let err = expand("v", &private, &req(&["title"], &["total_pages"], None))
+        .expect_err("the private inner metric alone stays refused");
     assert!(
-        expand("v", &private, &req(&["title"], &["total_pages"], None)).is_err(),
-        "the private inner metric alone stays refused"
+        matches!(&err, ExpandError::PrivateMetric { name, .. } if name == "total_pages"),
+        "got: {err:?}"
     );
 }
 
@@ -643,8 +612,14 @@ fn a_window_that_answers_no_query_lists_nothing() {
         .map(|d| d.name.as_str())
         .collect();
     assert!(listed.is_empty(), "listed: {listed:?}");
+    let err = expand("v", &def, &req(&["role"], &["by_role"], None))
+        .expect_err("no query of the window answers");
     assert!(
-        expand("v", &def, &req(&["role"], &["by_role"], None)).is_err(),
-        "no query of the window answers"
+        matches!(
+            &err,
+            ExpandError::FanTrap { detail }
+                if detail.metric_name == "total_pages" && detail.dimension_name == "role"
+        ),
+        "got: {err:?}"
     );
 }

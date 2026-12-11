@@ -18,6 +18,8 @@
 // dead-code warnings here rather than at each call site.
 #![allow(dead_code)]
 
+pub mod duckdb_bind_bug;
+
 use proptest::prelude::*;
 use semantic_views::model::{
     AccessModifier, CortexSearchService, CustomInstructions, Dimension, DistinctRange, Fact, Join,

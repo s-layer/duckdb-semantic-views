@@ -37,26 +37,48 @@ pub(crate) use rewrite::{lower_name_only_read, lower_show};
 pub use rewrite::{plan_create, CreateMode, DocFormat, RewriteAction, ViewProperty};
 
 // ---------------------------------------------------------------------------
-// DdlKind enum
+// Read-statement kinds
 // ---------------------------------------------------------------------------
 
-/// The supported DDL statement forms for semantic views.
+/// A read statement that names one view and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DdlKind {
-    Create,
-    CreateOrReplace,
-    CreateOrAlter,
-    CreateIfNotExists,
-    Drop,
-    DropIfExists,
+pub enum NameOnlyRead {
+    /// `DESCRIBE SEMANTIC VIEW v`.
     Describe,
-    Show,
-    ShowTerse,
+    /// `SHOW COLUMNS IN SEMANTIC VIEW v`.
     ShowColumns,
-    Alter,
-    AlterIfExists,
+}
+
+/// The `SHOW ...` statements that take the LIKE / IN / STARTS WITH / LIMIT
+/// clauses. CREATE statements carry a [`CreateMode`] instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShowKind {
+    /// `SHOW SEMANTIC VIEWS`.
+    Show,
+    /// `SHOW TERSE SEMANTIC VIEWS`.
+    ShowTerse,
+    /// `SHOW SEMANTIC DIMENSIONS`.
     ShowDimensions,
+    /// `SHOW SEMANTIC METRICS`.
     ShowMetrics,
+    /// `SHOW SEMANTIC FACTS`.
     ShowFacts,
+    /// `SHOW SEMANTIC MATERIALIZATIONS`.
     ShowMaterializations,
+}
+
+impl ShowKind {
+    /// The word after `SHOW [TERSE] SEMANTIC` that names what the statement lists,
+    /// as its usage and error messages spell it. Its callers, the grammar and the
+    /// SHOW clause parser, compile with the extension or for tests.
+    #[cfg(any(feature = "extension", test))]
+    pub(crate) fn entity(self) -> &'static str {
+        match self {
+            ShowKind::Show | ShowKind::ShowTerse => "VIEWS",
+            ShowKind::ShowDimensions => "DIMENSIONS",
+            ShowKind::ShowMetrics => "METRICS",
+            ShowKind::ShowMaterializations => "MATERIALIZATIONS",
+            ShowKind::ShowFacts => "FACTS",
+        }
+    }
 }

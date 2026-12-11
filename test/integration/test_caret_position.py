@@ -146,15 +146,13 @@ def test_caret_missing_paren():
                 f"Phase 62 contract: caret column must be reported. error={error_text!r}"
             )
             assert caret_col >= 0, f"caret_col must be non-negative, got {caret_col}"
-            # Validator emits position pointing to the failing character (the 'x'
-            # alias where '(' was expected). query.index('x', ...) gives us the
-            # offset; allow ±2 wiggle for whitespace handling between TABLES and x.
+            # The caret points at the 'x' alias where '(' was expected.
             expected = query.index("x", query.index("TABLES"))
-            assert abs(caret_col - expected) <= 2, (
-                f"caret_col {caret_col} should be near offset of 'x' "
-                f"(expected ~{expected}); error={error_text!r}"
+            assert caret_col == expected, (
+                f"caret_col {caret_col} should be the offset of 'x' "
+                f"({expected}); error={error_text!r}"
             )
-            print(f"  caret_col = {caret_col} (expected near {expected})")
+            print(f"  caret_col = {caret_col} (expected {expected})")
     finally:
         conn.close()
 
@@ -224,47 +222,42 @@ def test_caret_near_miss():
 
 
 # ---------------------------------------------------------------------------
-# Phase 62 Wave 0 — additional caret coverage (B4, B5, B6, B7).
+# Additional caret coverage (B4, B5, B6, B7).
 # ---------------------------------------------------------------------------
 # Each test below issues the malformed query, captures the exception, and
-# asserts the caret column. Phase 62 Wave 3 activated all assertions —
-# pre-Phase-62 these tests printed SKIP markers because the synthesised
-# SELECT error('...') workaround stripped caret rendering.
+# asserts the caret column.
 
 
 def test_caret_multiline_typo():
     """
-    B4: caret column for multi-line CREATE — DuckDB renders LINE N (not LINE 1).
+    B4: caret for a multi-line CREATE — DuckDB renders the offending line.
 
-    Setup needs `orders` table to exist for validate to reach line 3; for
-    THIS query the validator hits 'TABLES (t)' missing 'AS' on line 2 first.
-    Either way, an exception is raised and caret rendering must happen.
+    The first error is the dimension entry `x` on line 3, which lacks 'AS'. The
+    caret column is relative to that line.
     """
+    import duckdb
+
     conn = make_connection()
     try:
-        # Use a query whose error is unambiguously multi-line. Validator reports
-        # the first error encountered — for our walker that's the missing 'AS'
-        # on line 2. DuckDB then renders "LINE 2: TABLES (t)" with caret.
         query = "CREATE SEMANTIC VIEW v AS\nTABLES (t)\nDIMENSIONS (x)"
         try:
             conn.execute(query)
-            assert False, "Expected exception"
-        except Exception as e:
+        except duckdb.Error as e:
             error_text = str(e)
             print(f"  Error captured: {error_text.splitlines()[0]}")
-            # DuckDB MUST render a "LINE N:" prefix even for multi-line input.
-            assert "LINE" in error_text, (
-                f"multi-line error should contain 'LINE N:' marker. error={error_text!r}"
+            assert "Expected 'AS' keyword in dimension/metric entry 'x'" in error_text, (
+                f"unexpected message. error={error_text!r}"
+            )
+            assert "LINE 3: DIMENSIONS (x)" in error_text, (
+                f"multi-line error should render the offending line. error={error_text!r}"
             )
             caret_col = extract_caret_position(error_text)
-            assert caret_col is not None, (
-                f"Phase 62 contract: caret column must be reported even on "
-                f"multi-line input. error={error_text!r}"
+            assert caret_col == len("DIMENSIONS ("), (
+                f"caret should point at 'x' on line 3, got column {caret_col}. error={error_text!r}"
             )
-            # We don't pin the exact column here — it's relative to the offending
-            # line, not absolute. Just assert non-negative and the marker exists.
-            assert caret_col >= 0, f"caret_col must be non-negative, got {caret_col}"
-            print(f"  caret_col = {caret_col} (relative to LINE N)")
+            print(f"  caret_col = {caret_col} (relative to LINE 3)")
+        else:
+            raise AssertionError("Expected exception")
     finally:
         conn.close()
 

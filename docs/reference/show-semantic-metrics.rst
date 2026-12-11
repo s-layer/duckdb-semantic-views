@@ -34,7 +34,7 @@ Statement Variants
 ==================
 
 ``SHOW SEMANTIC METRICS``
-   Returns metrics across all registered semantic views, sorted by semantic view name and then metric name.
+   Returns metrics across all registered semantic views, sorted by schema name, then semantic view name, then metric name.
 
 ``SHOW SEMANTIC METRICS IN <name>``
    Returns metrics for the specified semantic view only, sorted by metric name. Returns an error if the view does not exist.
@@ -168,7 +168,7 @@ The example tables use ``VARCHAR`` text columns, ``DATE`` dates, ``INTEGER`` qua
 
    SHOW SEMANTIC METRICS;
 
-Results are sorted by ``semantic_view_name`` then ``name``.
+Results are sorted by ``schema_name``, then ``semantic_view_name``, then ``name``.
 
 **Filter by pattern with LIKE (case-insensitive):**
 

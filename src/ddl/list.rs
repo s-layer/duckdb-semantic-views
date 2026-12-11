@@ -2,22 +2,14 @@ use crate::catalog::CatalogReader;
 use crate::model::SemanticViewDefinition;
 
 // ---------------------------------------------------------------------------
-// list_semantic_views — Phase 65 Plan 05 Task 1 (Wave 0 bridge spike)
+// list_semantic_views
 // ---------------------------------------------------------------------------
 //
-// The legacy `ListSemanticViewsVTab` below (`impl VTab`) was registered via
-// duckdb-rs's `register_table_function_with_extra_info`, which marshals
-// `ClientContext &` away (Plan 01 Spike A6). That registration path is
-// RETIRED for `list_semantic_views`; the function is now registered via the
-// C++ Catalog API path (`cpp/src/shim.cpp::sv_register_list_semantic_views`
-// → `sv_register_table_function`). The bind callback runs
+// Registered through the C++ Catalog API
+// (`cpp/src/shim.cpp::sv_register_list_semantic_views` →
+// `sv_register_table_function`). The bind callback runs
 // `sv_list_semantic_views_bind_rust` (defined below) in the caller's scope, so
 // the catalog is read in the caller's transaction (TECH-DEBT #19).
-//
-// The legacy `ListSemanticViewsVTab` + `ListTerseSemanticViewsVTab` impl
-// blocks were deleted in the Batch 3 cleanup commit (along with all 17
-// other dead VTab/VScalar carcasses) together with the H2 query_conn
-// allocation in `src/lib.rs::init_extension`.
 
 /// FFI entry point: read the catalog and serialize all semantic views as a
 /// length-prefixed binary buffer for the C++ bind callback to parse.

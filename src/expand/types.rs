@@ -601,8 +601,7 @@ pub enum ExpandError {
     /// reaches (a diamond), and the query also holds something only the
     /// base-anchored, window or semi-additive emitter computes, which joins
     /// along the first-declared path. Refused rather than answered through the
-    /// other path. Window metrics follow it once Phase 7 PR 5 lands
-    /// (TECH-DEBT #109).
+    /// other path.
     UnfollowedUsingPath {
         view_name: String,
         metric_name: String,
@@ -774,6 +773,19 @@ pub enum ExpandError {
     /// column — snapshotting it at another group's ordering and returning a
     /// wrong number silently (the #129/#32 failure shape).
     SemiAdditiveRankColumnUnresolved {
+        view_name: String,
+        metric_name: String,
+    },
+    /// Internal invariant violation: a queried metric has no entry in the
+    /// resolved-expression map, which keys every metric of the view.
+    ///
+    /// Not reachable from any query today. It exists so that a future drift
+    /// between how the map is keyed and how a metric is looked up fails loudly,
+    /// instead of emitting the metric's raw stored expression: that text has no
+    /// facts inlined, no SG-8 `COUNT(*)` rewrite and no phantom-row guard, so
+    /// the query would return a wrong number (the EXP-6 and EXP-24 failure
+    /// shape).
+    UnresolvedMetricExpression {
         view_name: String,
         metric_name: String,
     },
@@ -1462,6 +1474,17 @@ impl fmt::Display for ExpandError {
                      '{metric_name}' is not in any NON ADDITIVE BY group, so its snapshot rank \
                      column cannot be determined. This is a bug in the expansion planner, not a \
                      problem with the query or the view; please report it."
+                )
+            }
+            Self::UnresolvedMetricExpression {
+                view_name,
+                metric_name,
+            } => {
+                write!(
+                    f,
+                    "semantic view '{view_name}': internal error -- metric '{metric_name}' has no \
+                     resolved expression. This is a bug in the expansion planner, not a problem \
+                     with the query or the view; please report it."
                 )
             }
         }

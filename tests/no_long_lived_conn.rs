@@ -46,7 +46,7 @@
 //! ## What this test does NOT cover (by design)
 //!
 //! - Helper modules outside `init_extension`. The crate's `RawDb` test
-//!   helper at `src/lib.rs:226-277` legitimately calls `duckdb_connect`
+//!   helper in `src/lib.rs` legitimately calls `duckdb_connect`
 //!   from inside `RawDb::open_in_memory()`; that's NOT a long-lived
 //!   handle in `init_extension` and is scoped to test fixtures.
 //! - C++ code in `cpp/src/shim.cpp`. It opens no connection today; a
@@ -198,16 +198,12 @@ fn no_duckdb_disconnect_anywhere_in_src() {
         if entry.path().extension().and_then(|s| s.to_str()) != Some("rs") {
             continue;
         }
-        let src = match std::fs::read_to_string(entry.path()) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        let file = match syn::parse_str::<syn::File>(&src) {
-            Ok(f) => f,
-            // Skip unparseable files — should not happen in src/, but a
-            // hard panic here would mask the real signal.
-            Err(_) => continue,
-        };
+        // A file this guard cannot read or parse must fail it: skipping it
+        // would let the file drop out of the check without a word.
+        let src = std::fs::read_to_string(entry.path())
+            .unwrap_or_else(|e| panic!("read {}: {e}", entry.path().display()));
+        let file = syn::parse_str::<syn::File>(&src)
+            .unwrap_or_else(|e| panic!("parse {}: {e}", entry.path().display()));
         finder.current_file = entry.path().display().to_string();
         finder.visit_file(&file);
     }

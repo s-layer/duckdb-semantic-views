@@ -256,9 +256,9 @@ def main() -> int:
         try:
             scenario()
             print(f"ok    {name}")
-        except AssertionError as e:
+        except Exception as e:  # report every scenario, then fail the run
             failed.append(name)
-            print(f"FAIL  {name}: {e}")
+            print(f"FAIL  {name}: {type(e).__name__}: {e}")
     print(f"\n{len(SCENARIOS) - len(failed)}/{len(SCENARIOS)} scenarios passed")
     return 1 if failed else 0
 

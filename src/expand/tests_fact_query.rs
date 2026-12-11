@@ -1,8 +1,6 @@
 //! Fact query expansion (unaggregated row-level SELECT).
 //!
-//! Extracted from `sql_gen.rs`'s `mod tests::phase46_fact_query_tests` (§6.2 move 6,
-//! code-review 2026-07-11) — behaviour-named files replace the phase-named
-//! archaeology. `use super::*` resolves against `crate::expand`'s re-exports.
+//! `use super::*` resolves against `crate::expand`'s re-exports.
 
 use super::*;
 use crate::expand::test_helpers::TestFixtureExt;
@@ -277,11 +275,15 @@ fn fact_with_dimension_across_fan_in_is_allowed() {
         dimensions: vec![],
         metrics: vec![],
     };
-    let result = expand("test_view", &def, &req);
-    assert!(
-        result.is_ok(),
-        "s -> o -> c is safe at every hop; the fan-in sibling must not cause a \
-         FactPathViolation: {result:?}"
+    // s -> o -> c is safe at every hop; the fan-in sibling must not cause a
+    // FactPathViolation.
+    let sql = expand("test_view", &def, &req).expect("s -> o -> c is safe");
+    assert_eq!(
+        sql,
+        "SELECT\n    c.country AS \"country\",\n    s.cost AS \"ship_cost\"\n\
+         FROM \"shipments\" AS \"s\"\n\
+         LEFT JOIN \"orders\" AS \"o\" ON \"s\".\"order_id\" = \"o\".\"id\"\n\
+         LEFT JOIN \"customers\" AS \"c\" ON \"o\".\"customer_id\" = \"c\".\"id\""
     );
 }
 
@@ -321,10 +323,14 @@ fn fact_reaches_a_multi_hop_chain_across_fan_in() {
         dimensions: vec![],
         metrics: vec![],
     };
-    let result = expand("test_view", &def, &req);
-    assert!(
-        result.is_ok(),
-        "s -> o -> c -> r is safe at every hop: {result:?}"
+    let sql = expand("test_view", &def, &req).expect("s -> o -> c -> r is safe at every hop");
+    assert_eq!(
+        sql,
+        "SELECT\n    r.name AS \"region_name\",\n    s.cost AS \"ship_cost\"\n\
+         FROM \"shipments\" AS \"s\"\n\
+         LEFT JOIN \"orders\" AS \"o\" ON \"s\".\"order_id\" = \"o\".\"id\"\n\
+         LEFT JOIN \"customers\" AS \"c\" ON \"o\".\"customer_id\" = \"c\".\"id\"\n\
+         LEFT JOIN \"regions\" AS \"r\" ON \"c\".\"region_id\" = \"r\".\"id\""
     );
 }
 
@@ -345,8 +351,14 @@ fn test_fact_path_valid_linear() {
         dimensions: vec![],
         metrics: vec![],
     };
-    let result = expand("test_view", &def, &req);
-    assert!(result.is_ok(), "Linear path should be valid: {result:?}");
+    let sql = expand("test_view", &def, &req).expect("linear path should be valid");
+    assert_eq!(
+        sql,
+        "SELECT\n    o.region AS \"region\",\n    d.value AS \"detail_val\"\n\
+         FROM \"details\" AS \"d\"\n\
+         LEFT JOIN \"line_items\" AS \"li\" ON \"d\".\"line_id\" = \"li\".\"id\"\n\
+         LEFT JOIN \"orders\" AS \"o\" ON \"li\".\"order_id\" = \"o\".\"id\""
+    );
 }
 
 #[test]
