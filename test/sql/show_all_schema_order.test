@@ -1,0 +1,44 @@
+# The cross-view SHOW listings (no IN) group each view's rows together, ordered
+# by schema, then view, then member, as SHOW SEMANTIC VIEWS orders the views.
+# Two views of one name in different schemas must not interleave their members.
+
+require semantic_views
+
+statement ok
+CREATE TABLE sao_t (id INTEGER PRIMARY KEY, a VARCHAR, b VARCHAR, x INTEGER);
+
+statement ok
+CREATE SCHEMA sao_s1;
+
+statement ok
+CREATE SCHEMA sao_s2;
+
+statement ok
+CREATE SEMANTIC VIEW sao_s1.v AS
+  TABLES (t AS main.sao_t PRIMARY KEY (id))
+  DIMENSIONS (t.a AS t.a, t.b AS t.b)
+  METRICS (t.m1 AS SUM(t.x), t.m2 AS COUNT(t.x))
+  MATERIALIZATIONS (mat1 AS (TABLE main.sao_t, DIMENSIONS (a), METRICS (m1)), mat2 AS (TABLE main.sao_t, DIMENSIONS (b), METRICS (m2)));
+
+statement ok
+CREATE SEMANTIC VIEW sao_s2.v AS
+  TABLES (t AS main.sao_t PRIMARY KEY (id))
+  DIMENSIONS (t.a AS t.a, t.b AS t.b)
+  METRICS (t.m1 AS SUM(t.x), t.m2 AS COUNT(t.x))
+  MATERIALIZATIONS (mat1 AS (TABLE main.sao_t, DIMENSIONS (a), METRICS (m1)), mat2 AS (TABLE main.sao_t, DIMENSIONS (b), METRICS (m2)));
+
+query TTT
+SELECT schema_name, semantic_view_name, name FROM (SHOW SEMANTIC DIMENSIONS);
+----
+sao_s1	v	a
+sao_s1	v	b
+sao_s2	v	a
+sao_s2	v	b
+
+query TTT
+SELECT schema_name, semantic_view_name, name FROM (SHOW SEMANTIC MATERIALIZATIONS);
+----
+sao_s1	v	mat1
+sao_s1	v	mat2
+sao_s2	v	mat1
+sao_s2	v	mat2

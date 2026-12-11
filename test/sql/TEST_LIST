@@ -94,6 +94,7 @@ test/sql/read_in_caller_transaction.test
 test/sql/window_own_grain.test
 test/sql/show_quoted_name_slots.test
 test/sql/show_scope_all_commands.test
+test/sql/show_all_schema_order.test
 test/sql/schema_scoped_views.test
 test/sql/get_ddl_qualified_name.test
 test/sql/cr20260803_silent_fan_and_role.test
