@@ -10,7 +10,8 @@ use super::{internal, name_or, plain_string};
 use crate::errors::ParseError;
 use crate::parse::messages::unexpected_after_view_name;
 use crate::parse::{
-    lower_name_only_read, lower_show, show_unexpected_tokens, DdlKind, ScopeName, ShowClauses,
+    lower_name_only_read, lower_show, show_unexpected_tokens, NameOnlyRead, ScopeName, ShowClauses,
+    ShowKind,
 };
 
 /// The grammar rules for the read statements, in `DuckDB`'s PEG syntax.
@@ -68,11 +69,11 @@ pub(super) fn transform(rule: &str, tree: &Tree) -> Result<String, ParseError> {
     let root = &tree.root;
     if rule.eq_ignore_ascii_case("SvDescribe") {
         let name = required(tree, root, "SvViewName")?;
-        return Ok(lower_name_only_read(DdlKind::Describe, &name));
+        return Ok(lower_name_only_read(NameOnlyRead::Describe, &name));
     }
     if rule.eq_ignore_ascii_case("SvShowColumns") {
         let name = required(tree, root, "SvViewName")?;
-        return Ok(lower_name_only_read(DdlKind::ShowColumns, &name));
+        return Ok(lower_name_only_read(NameOnlyRead::ShowColumns, &name));
     }
     transform_show(tree)
 }
@@ -81,11 +82,11 @@ fn transform_show(tree: &Tree) -> Result<String, ParseError> {
     let root = &tree.root;
     let kind = show_kind(root)?;
     let entity = match kind {
-        DdlKind::Show | DdlKind::ShowTerse => "VIEWS",
-        DdlKind::ShowDimensions => "DIMENSIONS",
-        DdlKind::ShowMetrics => "METRICS",
-        DdlKind::ShowMaterializations => "MATERIALIZATIONS",
-        _ => "FACTS",
+        ShowKind::Show | ShowKind::ShowTerse => "VIEWS",
+        ShowKind::ShowDimensions => "DIMENSIONS",
+        ShowKind::ShowMetrics => "METRICS",
+        ShowKind::ShowMaterializations => "MATERIALIZATIONS",
+        ShowKind::ShowFacts => "FACTS",
     };
 
     // The clauses are read in the order they are written, so a statement with
@@ -102,7 +103,7 @@ fn transform_show(tree: &Tree) -> Result<String, ParseError> {
 
     let mut for_metric = None;
     if let Some(metric) = root.find("SvShowForMetric") {
-        if kind != DdlKind::ShowDimensions {
+        if kind != ShowKind::ShowDimensions {
             return Err(ParseError {
                 message: format!(
                     "FOR METRIC is only valid for SHOW SEMANTIC DIMENSIONS, not SHOW SEMANTIC {entity}"
@@ -138,7 +139,7 @@ fn transform_show(tree: &Tree) -> Result<String, ParseError> {
         })?;
         limit = Some(n);
         if let Some(from) = node.find("SvShowLimitFrom") {
-            if !matches!(kind, DdlKind::Show | DdlKind::ShowTerse) {
+            if !matches!(kind, ShowKind::Show | ShowKind::ShowTerse) {
                 return Err(ParseError {
                     message: format!(
                         "LIMIT ... FROM is only valid for SHOW SEMANTIC VIEWS, not SHOW SEMANTIC {entity}"
@@ -168,7 +169,7 @@ const QUOTED: &str = "Expected single-quoted string";
 
 /// A name in a SHOW clause, which must be one run of text: whitespace ends it,
 /// and the rest of the statement is reported with SHOW's usage message.
-fn show_name(tree: &Tree, node: &Node, kind: DdlKind) -> Result<String, ParseError> {
+fn show_name(tree: &Tree, node: &Node, kind: ShowKind) -> Result<String, ParseError> {
     name_or(tree, node, |rest| show_unexpected_tokens(kind, rest))
 }
 
@@ -176,13 +177,13 @@ fn show_name(tree: &Tree, node: &Node, kind: DdlKind) -> Result<String, ParseErr
 /// `IN ACCOUNT` names nothing: it is an unfiltered listing.
 type Scope = (Option<String>, Option<ScopeName>, Option<ScopeName>);
 
-fn show_scope(tree: &Tree, scope: &Node, kind: DdlKind) -> Result<Scope, ParseError> {
+fn show_scope(tree: &Tree, scope: &Node, kind: ShowKind) -> Result<Scope, ParseError> {
     if let Some(view) = scope
         .find("SvShowInDottedView")
         .or_else(|| scope.find("SvShowInView"))
     {
         // VIEWS has no view-name slot: there `IN` is always a scope.
-        if matches!(kind, DdlKind::Show | DdlKind::ShowTerse) {
+        if matches!(kind, ShowKind::Show | ShowKind::ShowTerse) {
             return Err(ParseError {
                 message: "SHOW SEMANTIC VIEWS requires a scope: IN {ACCOUNT | DATABASE [db] | SCHEMA [[db.]schema]}"
                     .to_string(),
@@ -229,14 +230,14 @@ fn show_scope(tree: &Tree, scope: &Node, kind: DdlKind) -> Result<Scope, ParseEr
     Ok((None, None, None))
 }
 
-fn show_kind(root: &Node) -> Result<DdlKind, ParseError> {
+fn show_kind(root: &Node) -> Result<ShowKind, ParseError> {
     let kinds = [
-        ("SvShowTerse", DdlKind::ShowTerse),
-        ("SvShowViews", DdlKind::Show),
-        ("SvShowDimensions", DdlKind::ShowDimensions),
-        ("SvShowMetrics", DdlKind::ShowMetrics),
-        ("SvShowFacts", DdlKind::ShowFacts),
-        ("SvShowMaterializations", DdlKind::ShowMaterializations),
+        ("SvShowTerse", ShowKind::ShowTerse),
+        ("SvShowViews", ShowKind::Show),
+        ("SvShowDimensions", ShowKind::ShowDimensions),
+        ("SvShowMetrics", ShowKind::ShowMetrics),
+        ("SvShowFacts", ShowKind::ShowFacts),
+        ("SvShowMaterializations", ShowKind::ShowMaterializations),
     ];
     kinds
         .iter()
@@ -444,7 +445,7 @@ mod tests {
         assert_eq!(
             err.message,
             crate::parse::show_unexpected_tokens(
-                crate::parse::DdlKind::ShowDimensions,
+                crate::parse::ShowKind::ShowDimensions,
                 ". m LIMIT 2"
             )
         );

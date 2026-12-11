@@ -1049,15 +1049,12 @@ Since v0.5.2, DDL is handled via parser hooks -- the C++ shim detects `CREATE/DR
 
 **1. Add the DDL kind:**
 
-In the `parse` module (the `DdlKind` enum lives in `src/parse/`), extend it:
+Statement kinds live in `src/parse/`, one enum per family, so each consumer can `match` them exhaustively: `CreateMode` for the four CREATE prefixes, `ShowKind` for the `SHOW ...` statements that take LIKE / IN / STARTS WITH / LIMIT, and `NameOnlyRead` for `DESCRIBE` and `SHOW COLUMNS`. Write statements such as ALTER are `RewriteAction` variants:
 
 ```rust
-pub enum DdlKind {
-    Create { or_replace: bool, if_not_exists: bool },
-    Drop { if_exists: bool },
-    Describe,
-    Show,
-    AlterRename { if_exists: bool, new_name: String },  // <-- add this
+pub enum RewriteAction {
+    // ...
+    AlterRename { name: ViewRef, new_name: ViewRef, if_exists: bool },  // <-- add this
 }
 ```
 

@@ -16,7 +16,7 @@
 //! re-exported under `#[cfg(test)]` so the parent module's test suite can
 //! exercise them directly.
 
-use super::{CreateMode, DdlKind, DocFormat, RewriteAction};
+use super::{CreateMode, DocFormat, RewriteAction};
 use crate::body_parser::parse_keyword_body;
 use crate::errors::ParseError;
 use crate::ident::{find_identifier_end, parse_view_ref, ViewRef};
@@ -78,7 +78,7 @@ pub(crate) fn validate_create_body(
     trimmed_no_semi: &str,
     trim_offset: usize,
     plen: usize,
-    kind: DdlKind,
+    mode: CreateMode,
 ) -> Result<Option<RewriteAction>, ParseError> {
     let after_prefix = trimmed_no_semi[plen..].trim_start();
     if after_prefix.is_empty() {
@@ -90,7 +90,7 @@ pub(crate) fn validate_create_body(
 
     // Snowflake's CREATE OR ALTER grammar has no IF NOT EXISTS: the statement
     // already creates a missing view and alters an existing one.
-    if kind == DdlKind::CreateOrAlter
+    if mode == CreateMode::OrAlter
         && super::match_keyword_prefix(after_prefix.as_bytes(), &[b"if", b"not", b"exists"])
             .is_some()
     {
@@ -152,7 +152,7 @@ pub(crate) fn validate_create_body(
             + (remaining_after_comment.len() - after_name_trimmed.len());
         let body_offset_in_tns = after_name_in_tns + trimmed_start_in_after_name;
         let body_offset = trim_offset + body_offset_in_tns;
-        return rewrite_ddl_keyword_body(kind, name, after_name_trimmed, body_offset, view_comment)
+        return rewrite_ddl_keyword_body(mode, name, after_name_trimmed, body_offset, view_comment)
             .map(Some);
     }
     // --- End AS keyword body path ---
@@ -172,10 +172,10 @@ pub(crate) fn validate_create_body(
         let doc_text = after_name_trimmed[kw_len..].trim_start();
         if let Some(file_len) = super::match_keyword_prefix(doc_text.as_bytes(), &[b"file"]) {
             let file_text = doc_text[file_len..].trim_start();
-            return rewrite_ddl_file_body(kind, name, file_text, view_comment, DocFormat::Ossie)
+            return rewrite_ddl_file_body(mode, name, file_text, view_comment, DocFormat::Ossie)
                 .map(Some);
         }
-        return rewrite_ddl_doc_body(kind, name, doc_text, view_comment, DocFormat::Ossie)
+        return rewrite_ddl_doc_body(mode, name, doc_text, view_comment, DocFormat::Ossie)
             .map(Some);
     }
     if let Some(kw_len) =
@@ -186,11 +186,11 @@ pub(crate) fn validate_create_body(
         // Phase 53: FROM YAML FILE '/path' sub-branch
         if let Some(file_len) = super::match_keyword_prefix(yaml_text.as_bytes(), &[b"file"]) {
             let file_text = yaml_text[file_len..].trim_start();
-            return rewrite_ddl_yaml_file_body(kind, name, file_text, view_comment).map(Some);
+            return rewrite_ddl_yaml_file_body(mode, name, file_text, view_comment).map(Some);
         }
 
         // Phase 52: FROM YAML $$...$$ inline sub-branch (existing)
-        return rewrite_ddl_yaml_body(kind, name, yaml_text, view_comment).map(Some);
+        return rewrite_ddl_yaml_body(mode, name, yaml_text, view_comment).map(Some);
     }
     // --- End FROM YAML body path ---
 
@@ -213,7 +213,7 @@ pub(crate) fn validate_create_body(
 /// keyword body via `parse_keyword_body`, infers cardinality, and carries the
 /// resulting `SemanticViewDefinition` structurally to the emission stage.
 fn rewrite_ddl_keyword_body(
-    kind: DdlKind,
+    mode: CreateMode,
     name: &ViewRef,
     body_text: &str,              // text starting at "AS" or "TABLES" (inclusive)
     body_offset: usize,           // byte offset of body_text[0] in original query
@@ -239,7 +239,7 @@ fn rewrite_ddl_keyword_body(
         (None, None) => None,
     };
 
-    if kind == DdlKind::CreateOrAlter && keyword_body.copy_grants {
+    if mode == CreateMode::OrAlter && keyword_body.copy_grants {
         return Err(ParseError {
             message: "COPY GRANTS can't be used with CREATE OR ALTER SEMANTIC VIEW, as in \
                       Snowflake: an altered view keeps its grants."
@@ -256,7 +256,7 @@ fn rewrite_ddl_keyword_body(
         comment,
         ..keyword_body.into_definition()
     };
-    or_alter_tags(kind, &def)?;
+    or_alter_tags(mode, &def)?;
 
     // 3. Carry the definition structurally — `rewrite_to_native_sql` hands it
     //    straight to `emit_native_create_sql` (AR-2: no JSON serialize / re-parse
@@ -264,7 +264,7 @@ fn rewrite_ddl_keyword_body(
     Ok(RewriteAction::Create {
         name: name.clone(),
         def: Box::new(def),
-        mode: CreateMode::from_kind(kind),
+        mode,
     })
 }
 
@@ -307,19 +307,19 @@ pub(crate) fn extract_single_quoted(
 /// `emit_native_create_from_yaml_file`, which emits an INSERT selecting from the
 /// `__sv_compute_create_from_yaml` helper TF (that reads the file at execution).
 /// AR-2 replaced the previous `\x01`-delimited sentinel string (which smuggled
-/// path/kind/name/comment through the `String` return of `validate_and_rewrite`).
+/// path/mode/name/comment through the `String` return of `validate_and_rewrite`).
 pub(crate) fn rewrite_ddl_yaml_file_body(
-    kind: DdlKind,
+    mode: CreateMode,
     name: &ViewRef,
     file_text: &str,
     view_comment: Option<String>,
 ) -> Result<RewriteAction, ParseError> {
-    rewrite_ddl_file_body(kind, name, file_text, view_comment, DocFormat::Yaml)
+    rewrite_ddl_file_body(mode, name, file_text, view_comment, DocFormat::Yaml)
 }
 
 /// [`rewrite_ddl_yaml_file_body`] for a document in `format`.
 fn rewrite_ddl_file_body(
-    kind: DdlKind,
+    mode: CreateMode,
     name: &ViewRef,
     file_text: &str,
     view_comment: Option<String>,
@@ -349,7 +349,7 @@ fn rewrite_ddl_file_body(
         file_path,
         name: name.clone(),
         comment: view_comment.unwrap_or_default(),
-        mode: CreateMode::from_kind(kind),
+        mode,
         format,
     })
 }
@@ -410,17 +410,17 @@ pub(crate) fn extract_dollar_quoted(input: &str) -> Result<(String, usize), Pars
 /// Extracts dollar-quoted YAML, deserializes via `from_yaml_with_size_cap()`,
 /// infers cardinality, and carries the `SemanticViewDefinition` structurally.
 pub(crate) fn rewrite_ddl_yaml_body(
-    kind: DdlKind,
+    mode: CreateMode,
     name: &ViewRef,
     yaml_text: &str,
     view_comment: Option<String>,
 ) -> Result<RewriteAction, ParseError> {
-    rewrite_ddl_doc_body(kind, name, yaml_text, view_comment, DocFormat::Yaml)
+    rewrite_ddl_doc_body(mode, name, yaml_text, view_comment, DocFormat::Yaml)
 }
 
 /// [`rewrite_ddl_yaml_body`] for a document in `format`.
 fn rewrite_ddl_doc_body(
-    kind: DdlKind,
+    mode: CreateMode,
     name: &ViewRef,
     yaml_text: &str,
     view_comment: Option<String>,
@@ -447,13 +447,13 @@ fn rewrite_ddl_doc_body(
         def.comment = Some(c);
     }
 
-    or_alter_tags(kind, &def)?;
+    or_alter_tags(mode, &def)?;
     crate::graph::infer_cardinality(&def.tables, &mut def.joins)?;
 
     Ok(RewriteAction::Create {
         name: name.clone(),
         def: Box::new(def),
-        mode: CreateMode::from_kind(kind),
+        mode,
     })
 }
 
@@ -461,11 +461,11 @@ fn rewrite_ddl_doc_body(
 /// `FROM YAML FILE` body is checked when the file is read, by the
 /// `__sv_or_alter` scalar.
 fn or_alter_tags(
-    kind: DdlKind,
+    mode: CreateMode,
     def: &crate::model::SemanticViewDefinition,
 ) -> Result<(), ParseError> {
     match crate::or_alter::tag_error(def) {
-        Some(message) if kind == DdlKind::CreateOrAlter => Err(ParseError {
+        Some(message) if mode == CreateMode::OrAlter => Err(ParseError {
             message,
             position: None,
         }),

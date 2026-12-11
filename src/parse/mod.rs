@@ -37,26 +37,32 @@ pub(crate) use rewrite::{lower_name_only_read, lower_show};
 pub use rewrite::{plan_create, CreateMode, DocFormat, RewriteAction, ViewProperty};
 
 // ---------------------------------------------------------------------------
-// DdlKind enum
+// Read-statement kinds
 // ---------------------------------------------------------------------------
 
-/// The supported DDL statement forms for semantic views.
+/// A read statement that names one view and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DdlKind {
-    Create,
-    CreateOrReplace,
-    CreateOrAlter,
-    CreateIfNotExists,
-    Drop,
-    DropIfExists,
+pub enum NameOnlyRead {
+    /// `DESCRIBE SEMANTIC VIEW v`.
     Describe,
-    Show,
-    ShowTerse,
+    /// `SHOW COLUMNS IN SEMANTIC VIEW v`.
     ShowColumns,
-    Alter,
-    AlterIfExists,
+}
+
+/// The `SHOW ...` statements that take the LIKE / IN / STARTS WITH / LIMIT
+/// clauses. CREATE statements carry a [`CreateMode`] instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShowKind {
+    /// `SHOW SEMANTIC VIEWS`.
+    Show,
+    /// `SHOW TERSE SEMANTIC VIEWS`.
+    ShowTerse,
+    /// `SHOW SEMANTIC DIMENSIONS`.
     ShowDimensions,
+    /// `SHOW SEMANTIC METRICS`.
     ShowMetrics,
+    /// `SHOW SEMANTIC FACTS`.
     ShowFacts,
+    /// `SHOW SEMANTIC MATERIALIZATIONS`.
     ShowMaterializations,
 }

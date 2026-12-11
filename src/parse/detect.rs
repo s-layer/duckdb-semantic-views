@@ -7,7 +7,7 @@
 //! ([`skip_leading_whitespace`]) and the longest-first CREATE prefix table
 //! ([`detect_create_prefix`]).
 
-use super::DdlKind;
+use super::CreateMode;
 use crate::util::is_ident_byte;
 
 /// Match a fixed sequence of keyword tokens at the start of `input`, tolerating
@@ -88,34 +88,34 @@ pub(crate) fn skip_leading_whitespace(input: &str) -> usize {
 /// takes.
 ///
 /// The input must already be trimmed of leading/trailing whitespace and
-/// trailing semicolons. Returns `Some((DdlKind, consumed_bytes))` where
+/// trailing semicolons. Returns `Some((CreateMode, consumed_bytes))` where
 /// `consumed_bytes` is the number of bytes consumed by the matched prefix
 /// (including any inter-keyword whitespace in the input). Returns `None`
 /// if the statement is not a CREATE.
 ///
 /// Longest-first ordering prevents prefix overlap.
-pub(crate) fn detect_create_prefix(trimmed: &str) -> Option<(DdlKind, usize)> {
+pub(crate) fn detect_create_prefix(trimmed: &str) -> Option<(CreateMode, usize)> {
     let b = trimmed.as_bytes();
 
     // CREATE OR REPLACE SEMANTIC VIEW (5 keywords) -- before CREATE SEMANTIC VIEW
     if let Some(n) = match_keyword_prefix(b, &[b"create", b"or", b"replace", b"semantic", b"view"])
     {
-        return Some((DdlKind::CreateOrReplace, n));
+        return Some((CreateMode::OrReplace, n));
     }
     // CREATE OR ALTER SEMANTIC VIEW (5 keywords) -- before CREATE SEMANTIC VIEW
     if let Some(n) = match_keyword_prefix(b, &[b"create", b"or", b"alter", b"semantic", b"view"]) {
-        return Some((DdlKind::CreateOrAlter, n));
+        return Some((CreateMode::OrAlter, n));
     }
     // CREATE SEMANTIC VIEW IF NOT EXISTS (6 keywords) -- before CREATE SEMANTIC VIEW
     if let Some(n) = match_keyword_prefix(
         b,
         &[b"create", b"semantic", b"view", b"if", b"not", b"exists"],
     ) {
-        return Some((DdlKind::CreateIfNotExists, n));
+        return Some((CreateMode::IfNotExists, n));
     }
     // CREATE SEMANTIC VIEW (3 keywords)
     if let Some(n) = match_keyword_prefix(b, &[b"create", b"semantic", b"view"]) {
-        return Some((DdlKind::Create, n));
+        return Some((CreateMode::Create, n));
     }
 
     None
@@ -124,33 +124,33 @@ pub(crate) fn detect_create_prefix(trimmed: &str) -> Option<(DdlKind, usize)> {
 #[cfg(test)]
 mod tests {
     use super::detect_create_prefix;
-    use crate::parse::DdlKind;
+    use crate::parse::CreateMode;
 
-    fn kind(s: &str) -> Option<DdlKind> {
+    fn kind(s: &str) -> Option<CreateMode> {
         detect_create_prefix(s).map(|(k, _)| k)
     }
 
     #[test]
     fn each_create_form_is_detected_longest_first() {
-        assert_eq!(kind("CREATE SEMANTIC VIEW v AS"), Some(DdlKind::Create));
+        assert_eq!(kind("CREATE SEMANTIC VIEW v AS"), Some(CreateMode::Create));
         assert_eq!(
             kind("CREATE OR REPLACE SEMANTIC VIEW v AS"),
-            Some(DdlKind::CreateOrReplace)
+            Some(CreateMode::OrReplace)
         );
         assert_eq!(
             kind("CREATE SEMANTIC VIEW IF NOT EXISTS v AS"),
-            Some(DdlKind::CreateIfNotExists)
+            Some(CreateMode::IfNotExists)
         );
         assert_eq!(
             kind("CREATE OR ALTER SEMANTIC VIEW v AS"),
-            Some(DdlKind::CreateOrAlter)
+            Some(CreateMode::OrAlter)
         );
     }
 
     #[test]
     fn keywords_match_in_any_case_and_across_any_whitespace() {
         let (k, n) = detect_create_prefix("create\t Semantic\n\r VIEW v").unwrap();
-        assert_eq!(k, DdlKind::Create);
+        assert_eq!(k, CreateMode::Create);
         assert_eq!(n, "create\t Semantic\n\r VIEW".len());
     }
 

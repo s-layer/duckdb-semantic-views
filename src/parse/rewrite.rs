@@ -9,12 +9,12 @@
 use crate::errors::ParseError;
 use crate::ident::ViewRef;
 
-use super::{detect_create_prefix, skip_leading_whitespace, validate_create_body, DdlKind};
+use super::{detect_create_prefix, skip_leading_whitespace, validate_create_body};
 
 // The read-side lowering serves the grammar productions only, which compile
 // with the extension or for tests.
 #[cfg(any(feature = "extension", test))]
-use super::{build_filter_suffix, show_clauses::ShowClauses};
+use super::{build_filter_suffix, show_clauses::ShowClauses, NameOnlyRead, ShowKind};
 #[cfg(any(feature = "extension", test))]
 use crate::sql_lit::SqlLit;
 
@@ -44,35 +44,16 @@ pub(crate) mod messages {
 // Read-side DDL lowering (DESCRIBE / SHOW → SELECT * FROM <read TF>(...))
 // ---------------------------------------------------------------------------
 
-/// Map a read-side `DdlKind` to the read table function it lowers to.
-///
-/// Only the read-side kinds are lowered to a function-call `Passthrough`;
-/// CREATE routes through [`plan_create`], and DROP/ALTER become structured
-/// native-DML `RewriteAction`s (their v0.5-era `*_semantic_view` function
-/// names were retired in v0.8.0 and are no longer registered). `panic`ing on
-/// a write kind is unreachable: every caller is a read-side grammar
-/// production.
+/// The read table function a `SHOW ... IN view` statement lowers to.
 #[cfg(any(feature = "extension", test))]
-fn read_function_name(kind: DdlKind) -> &'static str {
+fn show_in_function_name(kind: ShowKind) -> &'static str {
     match kind {
-        DdlKind::Describe => "describe_semantic_view",
-        DdlKind::Show => "list_semantic_views",
-        DdlKind::ShowTerse => "list_terse_semantic_views",
-        DdlKind::ShowColumns => "show_columns_in_semantic_view",
-        DdlKind::ShowDimensions => "show_semantic_dimensions",
-        DdlKind::ShowMetrics => "show_semantic_metrics",
-        DdlKind::ShowFacts => "show_semantic_facts",
-        DdlKind::ShowMaterializations => "show_semantic_materializations",
-        DdlKind::Create
-        | DdlKind::CreateOrReplace
-        | DdlKind::CreateOrAlter
-        | DdlKind::CreateIfNotExists
-        | DdlKind::Drop
-        | DdlKind::DropIfExists
-        | DdlKind::Alter
-        | DdlKind::AlterIfExists => {
-            unreachable!("read_function_name called on a write-side DdlKind: {kind:?}")
-        }
+        ShowKind::Show => "list_semantic_views",
+        ShowKind::ShowTerse => "list_terse_semantic_views",
+        ShowKind::ShowDimensions => "show_semantic_dimensions",
+        ShowKind::ShowMetrics => "show_semantic_metrics",
+        ShowKind::ShowFacts => "show_semantic_facts",
+        ShowKind::ShowMaterializations => "show_semantic_materializations",
     }
 }
 
@@ -80,9 +61,12 @@ fn read_function_name(kind: DdlKind) -> &'static str {
 /// function. The name is passed raw: the table function folds and resolves it
 /// at the catalog-read boundary (FF-4).
 #[cfg(any(feature = "extension", test))]
-pub(crate) fn lower_name_only_read(kind: DdlKind, raw_name: &str) -> String {
+pub(crate) fn lower_name_only_read(kind: NameOnlyRead, raw_name: &str) -> String {
     let safe_name = SqlLit::escape(raw_name);
-    let fn_name = read_function_name(kind);
+    let fn_name = match kind {
+        NameOnlyRead::Describe => "describe_semantic_view",
+        NameOnlyRead::ShowColumns => "show_columns_in_semantic_view",
+    };
     format!("SELECT * FROM {fn_name}('{safe_name}')")
 }
 
@@ -91,7 +75,7 @@ pub(crate) fn lower_name_only_read(kind: DdlKind, raw_name: &str) -> String {
 /// clauses start, for the one error found here.
 #[cfg(any(feature = "extension", test))]
 pub(crate) fn lower_show(
-    kind: DdlKind,
+    kind: ShowKind,
     clauses: &ShowClauses<'_>,
     position: usize,
 ) -> Result<String, ParseError> {
@@ -112,18 +96,17 @@ pub(crate) fn lower_show(
                 "SELECT * FROM show_semantic_dimensions_for_metric('{safe_name}', '{safe_metric}')"
             )
         } else {
-            let fn_name = read_function_name(kind);
+            let fn_name = show_in_function_name(kind);
             format!("SELECT * FROM {fn_name}('{safe_name}')")
         }
     } else {
         let all_fn = match kind {
-            DdlKind::Show => "list_semantic_views",
-            DdlKind::ShowTerse => "list_terse_semantic_views",
-            DdlKind::ShowDimensions => "show_semantic_dimensions_all",
-            DdlKind::ShowMetrics => "show_semantic_metrics_all",
-            DdlKind::ShowFacts => "show_semantic_facts_all",
-            DdlKind::ShowMaterializations => "show_semantic_materializations_all",
-            _ => unreachable!(),
+            ShowKind::Show => "list_semantic_views",
+            ShowKind::ShowTerse => "list_terse_semantic_views",
+            ShowKind::ShowDimensions => "show_semantic_dimensions_all",
+            ShowKind::ShowMetrics => "show_semantic_metrics_all",
+            ShowKind::ShowFacts => "show_semantic_facts_all",
+            ShowKind::ShowMaterializations => "show_semantic_materializations_all",
         };
         format!("SELECT * FROM {all_fn}()")
     };
@@ -303,7 +286,7 @@ impl RewriteAction {
     }
 }
 
-/// CREATE conflict mode, mirroring the four `DdlKind` CREATE variants.
+/// CREATE conflict mode: which of the four CREATE prefixes the statement used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateMode {
     Create,
@@ -315,15 +298,6 @@ pub enum CreateMode {
 }
 
 impl CreateMode {
-    pub(crate) fn from_kind(kind: DdlKind) -> Self {
-        match kind {
-            DdlKind::Create => CreateMode::Create,
-            DdlKind::CreateOrReplace => CreateMode::OrReplace,
-            DdlKind::CreateOrAlter => CreateMode::OrAlter,
-            DdlKind::CreateIfNotExists => CreateMode::IfNotExists,
-            _ => unreachable!("CreateMode::from_kind called with non-CREATE kind"),
-        }
-    }
     // Consumed by `lower_action` (extension-only) when choosing the
     // INSERT shape; unused under `cargo test`'s bundled build.
     /// Whether a view already in the target schema skips the CREATE helper's
@@ -351,7 +325,7 @@ pub fn plan_create(query: &str) -> Result<Option<RewriteAction>, ParseError> {
     let trimmed = query[lead..].trim_end();
     let trimmed_no_semi = trimmed.trim_end_matches(';').trim();
 
-    let Some((kind, plen)) = detect_create_prefix(trimmed_no_semi) else {
+    let Some((mode, plen)) = detect_create_prefix(trimmed_no_semi) else {
         return Ok(None);
     };
     // Past an unterminated quote the pass blanked nothing, so a comment there
@@ -375,7 +349,7 @@ pub fn plan_create(query: &str) -> Result<Option<RewriteAction>, ParseError> {
             quote_in_view_name(query, pos)
         });
     }
-    let planned = validate_create_body(trimmed_no_semi, lead, plen, kind)?;
+    let planned = validate_create_body(trimmed_no_semi, lead, plen, mode)?;
     if let Some(pos) = unterminated {
         return Err(unterminated_quote(query, pos));
     }
@@ -1107,7 +1081,7 @@ metrics:
     source_table: o
 $$"#;
         let action =
-            rewrite_ddl_yaml_body(DdlKind::Create, &vref("test_view"), yaml_text, None).unwrap();
+            rewrite_ddl_yaml_body(CreateMode::Create, &vref("test_view"), yaml_text, None).unwrap();
         let RewriteAction::Create { name, mode, .. } = action else {
             panic!("expected RewriteAction::Create, got {action:?}");
         };
@@ -1119,7 +1093,7 @@ $$"#;
     fn test_yaml_rewrite_create_or_replace() {
         let yaml_text = "$$\nbase_table: t\ntables:\n  - alias: t\n    table: t\n    pk_columns: [id]\ndimensions:\n  - name: d\n    expr: t.d\n    source_table: t\nmetrics: []\n$$";
         let action =
-            rewrite_ddl_yaml_body(DdlKind::CreateOrReplace, &vref("v"), yaml_text, None).unwrap();
+            rewrite_ddl_yaml_body(CreateMode::OrReplace, &vref("v"), yaml_text, None).unwrap();
         assert!(matches!(
             action,
             RewriteAction::Create {
@@ -1228,7 +1202,7 @@ $$"#;
     fn test_yaml_rewrite_create_if_not_exists() {
         let yaml_text = "$$\nbase_table: t\ntables:\n  - alias: t\n    table: t\n    pk_columns: [id]\ndimensions:\n  - name: d\n    expr: t.d\n    source_table: t\nmetrics: []\n$$";
         let result =
-            rewrite_ddl_yaml_body(DdlKind::CreateIfNotExists, &vref("v"), yaml_text, None).unwrap();
+            rewrite_ddl_yaml_body(CreateMode::IfNotExists, &vref("v"), yaml_text, None).unwrap();
         assert!(matches!(
             result,
             RewriteAction::Create {
@@ -1242,7 +1216,8 @@ $$"#;
     fn test_yaml_rewrite_trailing_content_rejected() {
         let yaml_text =
             "$$\nbase_table: t\ntables:\n  - alias: t\n    table: t\n    pk_columns: [id]\ndimensions:\n  - name: d\n    expr: t.d\n    source_table: t\nmetrics: []\n$$ extra stuff";
-        let err = rewrite_ddl_yaml_body(DdlKind::Create, &vref("v"), yaml_text, None).unwrap_err();
+        let err =
+            rewrite_ddl_yaml_body(CreateMode::Create, &vref("v"), yaml_text, None).unwrap_err();
         assert!(err
             .message
             .contains("Unexpected content after closing dollar-quote"));
@@ -1251,8 +1226,8 @@ $$"#;
     #[test]
     fn test_yaml_rewrite_invalid_yaml() {
         let yaml_text = "$$\n: : : not valid yaml [[[$$";
-        let err =
-            rewrite_ddl_yaml_body(DdlKind::Create, &vref("bad_view"), yaml_text, None).unwrap_err();
+        let err = rewrite_ddl_yaml_body(CreateMode::Create, &vref("bad_view"), yaml_text, None)
+            .unwrap_err();
         assert!(err.message.contains("bad_view"));
     }
 
@@ -1261,7 +1236,7 @@ $$"#;
         let yaml_text =
             "$$\nbase_table: t\ntables:\n  - alias: t\n    table: t\n    pk_columns: [id]\ndimensions:\n  - name: d\n    expr: t.d\n    source_table: t\nmetrics: []\ncomment: yaml comment\n$$";
         let result = rewrite_ddl_yaml_body(
-            DdlKind::Create,
+            CreateMode::Create,
             &vref("v"),
             yaml_text,
             Some("ddl comment".to_string()),
@@ -1288,7 +1263,8 @@ metrics:
     expr: sum(o.amount)
     source_table: o
 $$"#;
-        let result = rewrite_ddl_yaml_body(DdlKind::Create, &vref("v"), yaml_text, None).unwrap();
+        let result =
+            rewrite_ddl_yaml_body(CreateMode::Create, &vref("v"), yaml_text, None).unwrap();
         let RewriteAction::Create { def, .. } = result else {
             panic!("expected RewriteAction::Create, got {result:?}");
         };
@@ -1299,7 +1275,8 @@ $$"#;
     #[test]
     fn test_yaml_rewrite_tagged_dollar_quote() {
         let yaml_text = "$yaml$\nbase_table: t\ntables:\n  - alias: t\n    table: t\n    pk_columns: [id]\ndimensions:\n  - name: d\n    expr: t.d\n    source_table: t\nmetrics: []\n$yaml$";
-        let result = rewrite_ddl_yaml_body(DdlKind::Create, &vref("v"), yaml_text, None).unwrap();
+        let result =
+            rewrite_ddl_yaml_body(CreateMode::Create, &vref("v"), yaml_text, None).unwrap();
         assert!(matches!(result, RewriteAction::Create { .. }));
     }
 
@@ -1508,7 +1485,7 @@ $$"#;
     #[test]
     fn test_rewrite_ddl_yaml_file_body_create() {
         let result = rewrite_ddl_yaml_file_body(
-            DdlKind::Create,
+            CreateMode::Create,
             &vref("myview"),
             "'/path/to/def.yaml'",
             None,
@@ -1529,7 +1506,7 @@ $$"#;
     #[test]
     fn test_rewrite_ddl_yaml_file_body_replace() {
         let result = rewrite_ddl_yaml_file_body(
-            DdlKind::CreateOrReplace,
+            CreateMode::OrReplace,
             &vref("v"),
             "'/f.yaml'",
             Some("a comment".into()),
@@ -1550,7 +1527,7 @@ $$"#;
     #[test]
     fn test_rewrite_ddl_yaml_file_body_if_not_exists() {
         let result =
-            rewrite_ddl_yaml_file_body(DdlKind::CreateIfNotExists, &vref("v"), "'/f.yaml'", None)
+            rewrite_ddl_yaml_file_body(CreateMode::IfNotExists, &vref("v"), "'/f.yaml'", None)
                 .unwrap();
         assert_eq!(
             result,
@@ -1567,7 +1544,7 @@ $$"#;
     #[test]
     fn test_rewrite_ddl_yaml_file_body_with_comment() {
         let result = rewrite_ddl_yaml_file_body(
-            DdlKind::Create,
+            CreateMode::Create,
             &vref("v"),
             "'/f.yaml'",
             Some("my comment".into()),
@@ -1581,7 +1558,8 @@ $$"#;
 
     #[test]
     fn test_rewrite_ddl_yaml_file_body_empty_path() {
-        let err = rewrite_ddl_yaml_file_body(DdlKind::Create, &vref("v"), "''", None).unwrap_err();
+        let err =
+            rewrite_ddl_yaml_file_body(CreateMode::Create, &vref("v"), "''", None).unwrap_err();
         assert!(
             err.message.contains("File path cannot be empty"),
             "Error: {}",
@@ -1591,9 +1569,13 @@ $$"#;
 
     #[test]
     fn test_rewrite_ddl_yaml_file_body_trailing_content() {
-        let err =
-            rewrite_ddl_yaml_file_body(DdlKind::Create, &vref("v"), "'/f.yaml' extra stuff", None)
-                .unwrap_err();
+        let err = rewrite_ddl_yaml_file_body(
+            CreateMode::Create,
+            &vref("v"),
+            "'/f.yaml' extra stuff",
+            None,
+        )
+        .unwrap_err();
         assert!(
             err.message.contains("Unexpected content after file path"),
             "Error: {}",

@@ -40,24 +40,24 @@ fn arb_semicolons() -> impl Strategy<Value = String> {
 }
 
 // ---------------------------------------------------------------------------
-// DDL forms: prefix string to DdlKind mapping
+// DDL forms: prefix string to CreateMode mapping
 // ---------------------------------------------------------------------------
 
-/// The 3 CREATE-with-body forms: (prefix, DdlKind, function_name).
-const CREATE_FORMS: &[(&str, DdlKind, &str)] = &[
+/// The 3 CREATE-with-body forms: (prefix, CreateMode, function_name).
+const CREATE_FORMS: &[(&str, CreateMode, &str)] = &[
     (
         "create semantic view",
-        DdlKind::Create,
+        CreateMode::Create,
         "create_semantic_view",
     ),
     (
         "create or replace semantic view",
-        DdlKind::CreateOrReplace,
+        CreateMode::OrReplace,
         "create_or_replace_semantic_view",
     ),
     (
         "create semantic view if not exists",
-        DdlKind::CreateIfNotExists,
+        CreateMode::IfNotExists,
         "create_semantic_view_if_not_exists",
     ),
 ];
@@ -164,11 +164,7 @@ proptest! {
         semis in arb_semicolons(),
         name in arb_view_name(),
     ) {
-        let want = match CREATE_FORMS[form_idx].1 {
-            DdlKind::Create => CreateMode::Create,
-            DdlKind::CreateOrReplace => CreateMode::OrReplace,
-            _ => CreateMode::IfNotExists,
-        };
+        let want = CREATE_FORMS[form_idx].1;
         let ddl = format!("{ws}{cased}{}{semis}", build_as_body_suffix(&name));
         match plan_create(&ddl) {
             Ok(Some(RewriteAction::Create { mode, .. })) => prop_assert_eq!(mode, want),
