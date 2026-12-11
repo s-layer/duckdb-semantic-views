@@ -9,17 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_No unreleased changes yet._
-
-## [0.23.0] - 2026-12-11
-
 ### Changed
 
 - `SHOW SEMANTIC DIMENSIONS`, `SHOW SEMANTIC METRICS`, `SHOW SEMANTIC FACTS` and `SHOW SEMANTIC MATERIALIZATIONS` without `IN` now list rows by schema, then view, then member, as `SHOW SEMANTIC VIEWS` orders the views. They used to sort by view and member only, so the members of two views of one name in different schemas were interleaved. A query that relies on the old row order, for example with `LIMIT`, can return different rows.
-
-### Fixed
-
-- A query no longer falls back to a metric's raw stored expression if the planner has not resolved it. That expression skips fact inlining, the `COUNT(*)` rewrite and the guard against phantom rows, so the query could return wrong numbers without an error. Such a planner bug now fails the query with an internal error that names the metric.
+- If the planner ever leaves a metric's expression unresolved, the query now fails with an internal error that names the metric. It used to fall back to the metric's raw stored expression, which skips fact inlining, the `COUNT(*)` rewrite and the guard against phantom rows, so such a planner bug would have returned wrong numbers without an error. No query reaches this case today: the change guards against a future planner bug.
 
 ## [0.22.0] - 2026-12-08
 
@@ -1233,8 +1226,7 @@ Connection-lifecycle and ADBC fixes. Two downstream regressions reported against
 - `list_semantic_views()` and `describe_semantic_view()` introspection functions
 - Fuzz targets for FFI boundary testing
 
-[Unreleased]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.23.0...HEAD
-[0.23.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.22.0...v0.23.0
+[Unreleased]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.22.0...HEAD
 [0.22.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.19.0...v0.20.0

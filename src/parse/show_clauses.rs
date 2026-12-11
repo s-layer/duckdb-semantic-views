@@ -151,13 +151,7 @@ pub(crate) struct ShowClauses<'a> {
 /// statement's usage. The grammar productions report a name with whitespace
 /// inside it the same way.
 pub(crate) fn show_unexpected_tokens(kind: ShowKind, rest: &str) -> String {
-    let entity = match kind {
-        ShowKind::Show | ShowKind::ShowTerse => "VIEWS",
-        ShowKind::ShowDimensions => "DIMENSIONS",
-        ShowKind::ShowMetrics => "METRICS",
-        ShowKind::ShowMaterializations => "MATERIALIZATIONS",
-        ShowKind::ShowFacts => "FACTS",
-    };
+    let entity = kind.entity();
     let for_metric = if kind == ShowKind::ShowDimensions {
         " [FOR METRIC metric_name]"
     } else {

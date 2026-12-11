@@ -607,12 +607,14 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 /// Generate a valid metric name (no dots allowed for derived metrics), never
-/// a keyword the DDL refuses as a bare name.
+/// a keyword the DDL refuses as a bare name, nor `private` / `public`, which
+/// lead an entry as its access modifier (`public AS base + 1` has no name).
 fn arb_metric_name() -> impl Strategy<Value = String> {
     proptest::string::string_regex("[a-z][a-z0-9_]{0,14}")
         .unwrap()
         .prop_filter("a bare name the DDL accepts", |n| {
             !semantic_views::ident::is_refused_as_name(n)
+                && !matches!(n.as_str(), "private" | "public")
         })
 }
 

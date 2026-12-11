@@ -81,13 +81,7 @@ pub(super) fn transform(rule: &str, tree: &Tree) -> Result<String, ParseError> {
 fn transform_show(tree: &Tree) -> Result<String, ParseError> {
     let root = &tree.root;
     let kind = show_kind(root)?;
-    let entity = match kind {
-        ShowKind::Show | ShowKind::ShowTerse => "VIEWS",
-        ShowKind::ShowDimensions => "DIMENSIONS",
-        ShowKind::ShowMetrics => "METRICS",
-        ShowKind::ShowMaterializations => "MATERIALIZATIONS",
-        ShowKind::ShowFacts => "FACTS",
-    };
+    let entity = kind.entity();
 
     // The clauses are read in the order they are written, so a statement with
     // two faults gets the message for the first.

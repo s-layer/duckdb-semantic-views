@@ -34,7 +34,7 @@ Statement Variants
 ==================
 
 ``SHOW SEMANTIC FACTS``
-   Returns facts across all registered semantic views, sorted by semantic view name and then fact name. Views with no ``FACTS`` clause are omitted from the result.
+   Returns facts across all registered semantic views, sorted by schema name, then semantic view name, then fact name. Views with no ``FACTS`` clause are omitted from the result.
 
 ``SHOW SEMANTIC FACTS IN <name>``
    Returns facts for the specified semantic view only, sorted by fact name. Returns an error if the view does not exist. Returns an empty result if the view has no facts.

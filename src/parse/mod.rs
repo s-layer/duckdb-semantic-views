@@ -66,3 +66,17 @@ pub enum ShowKind {
     /// `SHOW SEMANTIC MATERIALIZATIONS`.
     ShowMaterializations,
 }
+
+impl ShowKind {
+    /// The word after `SHOW [TERSE] SEMANTIC` that names what the statement lists,
+    /// as its usage and error messages spell it.
+    pub(crate) fn entity(self) -> &'static str {
+        match self {
+            ShowKind::Show | ShowKind::ShowTerse => "VIEWS",
+            ShowKind::ShowDimensions => "DIMENSIONS",
+            ShowKind::ShowMetrics => "METRICS",
+            ShowKind::ShowMaterializations => "MATERIALIZATIONS",
+            ShowKind::ShowFacts => "FACTS",
+        }
+    }
+}

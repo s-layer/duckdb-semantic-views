@@ -1314,6 +1314,36 @@ mod tests {
         }
     }
 
+    /// A metric missing from the resolved map is a planner bug: the base
+    /// SELECT, which reads the map through this helper, reports it rather than
+    /// emitting the metric's raw stored expression.
+    #[test]
+    fn resolved_metric_expr_reports_a_metric_missing_from_the_map() {
+        let met = make_metric("revenue", "SUM(o.amount)", Some("o"));
+        let err = resolved_metric_expr("v", &HashMap::new(), &met)
+            .expect_err("a metric with no resolved expression must not emit its raw text");
+        assert!(
+            matches!(
+                &err,
+                super::super::types::ExpandError::UnresolvedMetricExpression {
+                    view_name,
+                    metric_name,
+                } if view_name == "v" && metric_name == "revenue"
+            ),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn resolved_metric_expr_reads_the_resolved_expression() {
+        let met = make_metric("Revenue", "SUM(o.amount)", Some("o"));
+        let resolved = HashMap::from([("revenue".to_string(), "SUM(o.net)".to_string())]);
+        assert_eq!(
+            resolved_metric_expr("v", &resolved, &met).unwrap(),
+            "SUM(o.net)"
+        );
+    }
+
     fn make_metric(name: &str, expr: &str, source_table: Option<&str>) -> Metric {
         Metric {
             name: name.to_string(),
