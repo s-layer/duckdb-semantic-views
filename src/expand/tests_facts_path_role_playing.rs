@@ -1,8 +1,6 @@
 //! Fact-path role-playing resolution.
 //!
-//! Extracted from `sql_gen.rs`'s `mod tests::facts_path_role_playing_tests` (§6.2 move 6,
-//! code-review 2026-07-11) — behaviour-named files replace the phase-named
-//! archaeology. `use super::*` resolves against `crate::expand`'s re-exports.
+//! `use super::*` resolves against `crate::expand`'s re-exports.
 
 use super::*;
 use crate::expand::test_helpers::{orders_view, TestFixtureExt};

@@ -548,7 +548,7 @@ mod tests {
             ..req
         };
         let out = lower_window_members(&d, &req);
-        assert_ne!(out.dimensions[1].expr, d.dimensions[1].expr);
+        assert_eq!(out.dimensions[1].expr, "\"sales\".\"__sv_win_1\"");
     }
 
     #[test]

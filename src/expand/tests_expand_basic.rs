@@ -1,8 +1,6 @@
 //! Basic single/multi dimension + metric expansion.
 //!
-//! Extracted from `sql_gen.rs`'s `mod tests::phase11_1_expand_tests` (§6.2 move 6,
-//! code-review 2026-07-11) — behaviour-named files replace the phase-named
-//! archaeology. `use super::*` resolves against `crate::expand`'s re-exports.
+//! `use super::*` resolves against `crate::expand`'s re-exports.
 
 use super::*;
 use crate::model::TableRef;
@@ -101,11 +99,10 @@ fn bare_dimension_name_still_resolves() {
         dimensions: vec![DimensionName::new("region")],
         metrics: vec![],
     };
-    let result = expand("sales_view", &def, &req);
-    assert!(
-        result.is_ok(),
-        "Bare name lookup must succeed: {:?}",
-        result.err()
+    let sql = expand("sales_view", &def, &req).expect("bare name lookup must succeed");
+    assert_eq!(
+        sql,
+        "SELECT DISTINCT\n    o.region AS \"region\"\nFROM \"orders\" AS \"o\""
     );
 }
 
@@ -121,7 +118,7 @@ fn table_qualified_unknown_dimension_returns_error() {
     let result = expand("sales_view", &def, &req);
     match result {
         Err(ExpandError::UnknownDimension { name, .. }) => {
-            let _ = name;
+            assert_eq!(name, "o.nosuch");
         }
         other => panic!("Expected UnknownDimension error, got: {:?}", other),
     }

@@ -8,6 +8,40 @@ use crate::model::{
     SemanticViewDefinition, SortOrder, TableRef, WindowSpec,
 };
 
+/// Every row of `sql` on `con`, each column rendered as text by DuckDB's own
+/// `CAST(... AS VARCHAR)` (`NULL` for a NULL), rows sorted. Tests that pin
+/// numbers by running the generated SQL compare against [`table_of`].
+pub(super) fn text_rows(con: &duckdb::Connection, sql: &str) -> Vec<Vec<String>> {
+    let probe = format!("SELECT CAST(COLUMNS(*) AS VARCHAR) FROM ({sql}) q");
+    let mut stmt = con
+        .prepare(&probe)
+        .unwrap_or_else(|e| panic!("emitted SQL must bind, got: {e}\nSQL:\n{sql}"));
+    let mut out: Vec<Vec<String>> = stmt
+        .query_map([], |r| {
+            (0..r.as_ref().column_count())
+                .map(|i| {
+                    Ok(r.get::<_, Option<String>>(i)?
+                        .unwrap_or_else(|| "NULL".to_string()))
+                })
+                .collect()
+        })
+        .expect("query runs")
+        .map(Result::unwrap)
+        .collect();
+    out.sort();
+    out
+}
+
+/// The expected rows for [`text_rows`]: `text` as owned strings, sorted.
+pub(super) fn table_of(text: &[&[&str]]) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = text
+        .iter()
+        .map(|row| row.iter().map(|c| (*c).to_string()).collect())
+        .collect();
+    out.sort();
+    out
+}
+
 /// Base orders view: single table, 2 dimensions, 2 metrics.
 ///
 /// - table: "orders" (alias "orders")

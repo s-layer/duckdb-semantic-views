@@ -1,8 +1,6 @@
 //! Qualified (table.col) reference handling in expressions.
 //!
-//! Extracted from `sql_gen.rs`'s `mod tests::phase27_qualified_refs_tests` (§6.2 move 6,
-//! code-review 2026-07-11) — behaviour-named files replace the phase-named
-//! archaeology. `use super::*` resolves against `crate::expand`'s re-exports.
+//! `use super::*` resolves against `crate::expand`'s re-exports.
 
 use super::*;
 use crate::model::{Dimension, Join, Metric, SemanticViewDefinition, TableRef};

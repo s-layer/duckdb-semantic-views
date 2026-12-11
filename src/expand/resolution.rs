@@ -668,16 +668,9 @@ mod tests {
 
             // A qualified reference `s.date` (alias `s`, name `date`) matches no
             // declared dimension, so it must NOT key as `s.date` (which would
-            // let a required-dimension check treat it as the `"s.date"` dim).
-            let unresolved = dim_ref_key(&def, "s.date");
-            assert_ne!(
-                unresolved, "s.date",
-                "unresolved reference must not collide with the quoted-dotted dim key"
-            );
-            assert!(
-                unresolved.starts_with('\u{0}'),
-                "unresolved key must carry the sentinel prefix: {unresolved:?}"
-            );
+            // let a required-dimension check treat it as the `"s.date"` dim):
+            // it carries the sentinel prefix.
+            assert_eq!(dim_ref_key(&def, "s.date"), "\0unresolved\0s.date");
         }
     }
 

@@ -5,6 +5,7 @@
 //! grain. These tests pin NUMBERS: each executes the generated SQL against an
 //! in-memory DuckDB.
 
+use super::test_helpers::{table_of, text_rows};
 use super::*;
 use crate::model::{Cardinality, Dimension, Join, Metric, SemanticViewDefinition, TableRef};
 
@@ -123,43 +124,9 @@ fn req(dims: &[&str], mets: &[&str]) -> QueryRequest {
     }
 }
 
-/// Every row of `sql`, each column rendered as text, sorted.
+/// Every row of `sql`, each column rendered as text (`NULL` for a NULL), sorted.
 fn rows(sql: &str) -> Vec<Vec<String>> {
-    let con = shop_db();
-    let mut stmt = con
-        .prepare(sql)
-        .unwrap_or_else(|e| panic!("emitted SQL must bind, got: {e}\nSQL:\n{sql}"));
-    let mut out: Vec<Vec<String>> = stmt
-        .query_map([], |r| {
-            let n = r.as_ref().column_count();
-            (0..n)
-                .map(|i| {
-                    let v: duckdb::types::Value = r.get(i)?;
-                    Ok(match v {
-                        duckdb::types::Value::Null => "NULL".to_string(),
-                        duckdb::types::Value::Text(s) => s,
-                        other => format!("{other:?}")
-                            .trim_start_matches(|c: char| c.is_alphabetic())
-                            .trim_matches(|c| c == '(' || c == ')')
-                            .to_string(),
-                    })
-                })
-                .collect()
-        })
-        .expect("query runs")
-        .map(Result::unwrap)
-        .collect();
-    out.sort();
-    out
-}
-
-fn table_of(text: &[&[&str]]) -> Vec<Vec<String>> {
-    let mut out: Vec<Vec<String>> = text
-        .iter()
-        .map(|row| row.iter().map(|c| (*c).to_string()).collect())
-        .collect();
-    out.sort();
-    out
+    text_rows(&shop_db(), sql)
 }
 
 fn run(def: &SemanticViewDefinition, dims: &[&str], mets: &[&str]) -> Vec<Vec<String>> {
