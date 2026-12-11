@@ -1012,7 +1012,7 @@ def run_harness() -> int:
         "DIMENSIONS (o.region AS o.region, li.line_id AS li.id) "
         "METRICS (o.revenue AS SUM(o.amount), li.item_count AS COUNT(*))"
     )
-    total += 3
+    total += 4
     # Each grain aggregated on its own table, then combined — the reference is
     # written that way too (never one joined row set, which is what inflated).
     got = normalize(
