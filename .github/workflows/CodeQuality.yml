@@ -54,7 +54,7 @@ jobs:
         uses: ./.github/actions/setup-pinned-rust
 
       - name: Install just
-        uses: taiki-e/install-action@v2.90.11
+        uses: taiki-e/install-action@v2.90.16
         with:
           tool: just
 
@@ -177,12 +177,12 @@ jobs:
           echo "After:" && df -h /
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@v2.90.11
+        uses: taiki-e/install-action@v2.90.16
         with:
           tool: cargo-llvm-cov
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.11
+        uses: taiki-e/install-action@v2.90.16
         with:
           tool: nextest
 
