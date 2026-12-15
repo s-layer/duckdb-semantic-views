@@ -10,11 +10,16 @@
 # "("". Each view below holds dimensions named after the keywords its metric
 # or dimension expressions use, and checks the numbers.
 #
+# Facts named after keywords broke the same way through fact inlining, and
+# have since before 0.19.0; they are checked after the dimensions, then an
+# LOD fact.
+#
 # Each case was confirmed red individually against v0.22.1 (the runner stops
 # a file at its first failing statement, so the set was checked one view per
-# run against the registry build). The first four views also pass against
-# v0.19.0, before the dimension-reference scan existed; the last two use
-# what 0.22.0 added (a dimension read by name, a name on two tables).
+# run against the registry build). The first four dimension views pass
+# against v0.19.0, before the dimension-reference scan existed; the next two
+# use what 0.22.0 added (a dimension read by name, a name on two tables).
+# The fact views fail on v0.19.0 too.
 
 require semantic_views
 
@@ -157,3 +162,79 @@ SELECT * FROM semantic_view('kw_shared', dimensions := ['region'], metrics := ['
 ----
 EU	10
 US	30
+
+# ============================================================
+# Facts named after keywords: the same splice, through fact inlining, broke
+# these since before 0.19.0. A fact `order` beside WITHIN GROUP (ORDER BY),
+# facts beside CASE and FILTER (WHERE ... IS NOT NULL), and a fact on
+# another table that a keyword must not make the query join.
+# ============================================================
+
+statement ok
+CREATE SEMANTIC VIEW kw_fact_within AS
+TABLES (o AS kw_orders PRIMARY KEY (id))
+FACTS (o.order AS o.id, o.by AS o.amount)
+DIMENSIONS (o.status AS o.status)
+METRICS (o.p50 AS PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY o.amount))
+
+query I
+SELECT * FROM semantic_view('kw_fact_within', metrics := ['p50'])
+----
+20
+
+statement ok
+CREATE SEMANTIC VIEW kw_fact_case AS
+TABLES (o AS kw_orders PRIMARY KEY (id))
+FACTS (o.when AS o.id, o.then AS o.id, o.end AS o.id, o.where AS o.id, o.is AS o.id, o.not AS o.id, o.null AS o.id)
+DIMENSIONS (o.status AS o.status)
+METRICS (
+  o.paid_total AS SUM(CASE WHEN o.status = 'paid' THEN o.amount ELSE 0 END),
+  o.n AS COUNT(*) FILTER (WHERE o.status IS NOT NULL)
+)
+
+query II
+SELECT * FROM semantic_view('kw_fact_case', metrics := ['paid_total', 'n'])
+----
+40	3
+
+# `c.order` is a fact of the customers: the sales metric's ORDER BY is no
+# reference to it, while `c."order"`, written as a name, reads it.
+statement ok
+CREATE SEMANTIC VIEW kw_fact_other AS
+TABLES (s AS kw_sales PRIMARY KEY (id), c AS kw_customers PRIMARY KEY (id))
+RELATIONSHIPS (s_to_c AS s (customer_id) REFERENCES c (id))
+FACTS (c.order AS c.id * 10)
+DIMENSIONS (c.region AS c.region)
+METRICS (
+  s.p50 AS PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY s.amount),
+  c.order_total AS SUM(c."order")
+)
+
+query TII
+SELECT * FROM semantic_view('kw_fact_other', dimensions := ['region'], metrics := ['p50', 'order_total']) ORDER BY 1
+----
+EU	10	10
+US	30	20
+
+# ============================================================
+# An LOD fact whose aggregate is WITHIN GROUP (ORDER BY ...), beside a
+# dimension named `order`: the LOD body is spliced member by member, and
+# the keyword must stay a keyword there too.
+# ============================================================
+
+statement ok
+CREATE SEMANTIC VIEW kw_lod AS
+TABLES (c AS kw_customers PRIMARY KEY (id), s AS kw_sales PRIMARY KEY (id))
+RELATIONSHIPS (s_to_c AS s (customer_id) REFERENCES c (id))
+FACTS (
+  s.amt AS s.amount,
+  p50_c AS PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY s.amt) FIXED DIMENSIONS (c.customer)
+)
+DIMENSIONS (c.region AS c.region, c.customer AS c.id, s.order AS s.id)
+METRICS (m AS AVG(p50_c))
+
+query TR
+SELECT * FROM semantic_view('kw_lod', dimensions := ['region'], metrics := ['m']) ORDER BY 1
+----
+EU	10.0
+US	30.0

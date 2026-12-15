@@ -639,7 +639,7 @@ pub(super) fn lower_lod_at<'d>(
     let body_sql = |body: &str| -> String {
         let mut out = String::with_capacity(body.len());
         let mut copied = 0;
-        for r in scan_references(body) {
+        for r in crate::expr_tokens::scan_member_references(body) {
             if let Some(sql) = member_sql(resolve(def, &r)) {
                 out.push_str(&body[copied..r.start]);
                 out.push_str(&sql);
