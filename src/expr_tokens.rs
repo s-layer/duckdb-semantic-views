@@ -740,7 +740,7 @@ fn first_part_len(chain: &str) -> usize {
 }
 
 /// [`scan_references`] without the keywords the grammar reads as keywords
-/// ([`crate::query::expr_items::is_not_a_column`]): the chains that can name a
+/// ([`crate::query::expr_items::is_grammar_keyword`]): the chains that can name a
 /// member. The `ORDER` of `WITHIN GROUP (ORDER BY x)` or the `WHEN` of a
 /// `CASE` is no reference to a fact or metric named `order` or `when`, so the
 /// FIND and INLINE primitives below scan with this, and agree.
@@ -749,7 +749,7 @@ fn first_part_len(chain: &str) -> usize {
 pub(crate) fn scan_member_references(expr: &str) -> Vec<IdentRef<'_>> {
     scan_references(expr)
         .into_iter()
-        .filter(|r| !crate::query::expr_items::is_not_a_column(expr, r))
+        .filter(|r| !crate::query::expr_items::is_grammar_keyword(expr, r))
         .collect()
 }
 

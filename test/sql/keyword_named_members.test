@@ -12,7 +12,7 @@
 #
 # Facts named after keywords broke the same way through fact inlining, and
 # have since before 0.19.0; they are checked after the dimensions, then an
-# LOD fact.
+# LOD fact. TECH-DEBT #93 records the keyword rule of the member scans.
 #
 # Each case was confirmed red individually against v0.22.1 (the runner stops
 # a file at its first failing statement, so the set was checked one view per
