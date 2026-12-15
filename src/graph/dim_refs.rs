@@ -675,6 +675,132 @@ mod tests {
         );
     }
 
+    /// A dimension named after a keyword (`order`, `by`, `where`, …) is not
+    /// read where the expression's grammar has that keyword: `ORDER BY` in
+    /// `WITHIN GROUP (ORDER BY amount)` is no reference to a dimension
+    /// `order`. Splicing one there broke every such member at CREATE with a
+    /// parser error (dbt-s-layer's fixture has `orders.order`). Each case
+    /// is collected, so a failure names every keyword that is still read.
+    #[test]
+    fn a_keyword_where_the_grammar_reads_one_is_no_dimension_reference() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "order",
+                "PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY amount)",
+            ),
+            ("by", "PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY amount)"),
+            (
+                "within",
+                "PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY amount)",
+            ),
+            ("where", "SUM(amount) FILTER (WHERE status = 'paid')"),
+            (
+                "case",
+                "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)",
+            ),
+            (
+                "when",
+                "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)",
+            ),
+            (
+                "then",
+                "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)",
+            ),
+            (
+                "else",
+                "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)",
+            ),
+            (
+                "end",
+                "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)",
+            ),
+            ("asc", "string_agg(status, ',' ORDER BY amount ASC)"),
+            ("desc", "string_agg(status, ',' ORDER BY amount DESC)"),
+            (
+                "nulls",
+                "string_agg(status, ',' ORDER BY amount NULLS LAST)",
+            ),
+            ("last", "string_agg(status, ',' ORDER BY amount NULLS LAST)"),
+            (
+                "first",
+                "string_agg(status, ',' ORDER BY amount NULLS FIRST)",
+            ),
+            ("is", "COUNT(*) FILTER (WHERE status IS NOT NULL)"),
+            ("not", "COUNT(*) FILTER (WHERE status IS NOT NULL)"),
+            ("null", "COUNT(*) FILTER (WHERE status IS NOT NULL)"),
+            (
+                "and",
+                "COUNT(*) FILTER (WHERE status = 'paid' AND amount > 1)",
+            ),
+            (
+                "or",
+                "COUNT(*) FILTER (WHERE status = 'paid' OR amount > 1)",
+            ),
+            ("distinct", "COUNT(DISTINCT status)"),
+            ("between", "COUNT(*) FILTER (WHERE amount BETWEEN 1 AND 2)"),
+        ];
+        let read: Vec<String> = cases
+            .iter()
+            .filter_map(|&(name, expr)| {
+                let def = chain(vec![dim("customer", name, "id")]);
+                let spans = dimension_spans(&def, Some("customer"), None, expr);
+                (!spans.is_empty()).then(|| {
+                    let words: Vec<&str> = spans.iter().map(|&(s, e, _)| &expr[s..e]).collect();
+                    format!("`{name}` read at {words:?} in {expr}")
+                })
+            })
+            .collect();
+        assert!(
+            read.is_empty(),
+            "keywords read as dimensions:\n{}",
+            read.join("\n")
+        );
+    }
+
+    /// Every keyword `DuckDB` refuses as a bare name is a keyword wherever it
+    /// is written bare, so a dimension named after one is never read there,
+    /// in either case. The whole list, not the handful above.
+    #[test]
+    fn no_keyword_refused_as_a_name_is_read_as_a_dimension() {
+        let read: Vec<String> = crate::ident::KEYWORDS_REFUSED_AS_NAMES
+            .iter()
+            .flat_map(|&kw| [kw.to_string(), kw.to_ascii_uppercase()])
+            .filter_map(|written| {
+                let def = chain(vec![dim("customer", &written.to_ascii_lowercase(), "id")]);
+                let expr = format!("SUM(amount) FILTER (WHERE amount > 0 {written} amount > 1)");
+                (!dimension_spans(&def, Some("customer"), None, &expr).is_empty())
+                    .then(|| format!("`{written}` in {expr}"))
+            })
+            .collect();
+        assert!(
+            read.is_empty(),
+            "keywords read as dimensions:\n{}",
+            read.join("\n")
+        );
+    }
+
+    /// The other side of the keyword rule: a dimension named after a keyword
+    /// is still read where it is written as a name, quoted (`"order"`), and
+    /// a dimension named after a word that is only a keyword in some places
+    /// (`year`, `day`) is read where it stands as a name.
+    #[test]
+    fn a_keyword_named_dimension_written_as_a_name_is_a_reference() {
+        let cases: &[(&str, &str, &str)] = &[
+            ("order", r#""order" + 1"#, r#""order""#),
+            ("order", r#"customer."order" + 1"#, r#"customer."order""#),
+            ("year", "year + 1", "year"),
+            ("day", "COALESCE(day, 0)", "day"),
+            ("within", "within * 2", "within"),
+            ("last", "last || 'x'", "last"),
+        ];
+        for &(name, expr, written) in cases {
+            let def = chain(vec![dim("customer", name, "id")]);
+            let spans = dimension_spans(&def, Some("customer"), None, expr);
+            let words: Vec<&str> = spans.iter().map(|&(s, e, _)| &expr[s..e]).collect();
+            assert_eq!(words, vec![written], "{name} in {expr}");
+        }
+    }
+
     #[test]
     fn a_reference_to_a_child_tables_dimension_is_refused() {
         let def = chain(vec![

@@ -281,7 +281,7 @@ impl std::fmt::Display for ViewRef {
 /// less the six of those that are also unreserved or column-name keywords
 /// (`columns`, `generated`, `map`, `struct`, `try_cast`, `tuple`). Checked
 /// against the engine's `duckdb_keywords()` in `test/sql/grammar_create.test`.
-const KEYWORDS_REFUSED_AS_NAMES: &[&str] = &[
+pub(crate) const KEYWORDS_REFUSED_AS_NAMES: &[&str] = &[
     "all",
     "analyse",
     "analyze",
