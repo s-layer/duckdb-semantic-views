@@ -25,3 +25,5 @@ documentation guidelines.
 <!-- - Reference the changelog entry when documenting breaking changes -->
 <!-- - Include performance characteristics in reference pages for I/O operations -->
 <!-- - Prefer async examples over sync when both are available -->
+
+- Keep the home page (`docs/index.rst`) to an introduction: what a semantic layer is, what this extension does, a short list of its main features grouped by area, and the navigation cards. Don't add a link or sentence there for each new feature, recent change or release; new features go in their how-to and reference pages, the how-to index and the changelog. Add a home-page feature bullet only when a release adds a whole new area that none of the existing bullets covers.
