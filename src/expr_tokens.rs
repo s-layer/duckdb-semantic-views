@@ -739,12 +739,29 @@ fn first_part_len(chain: &str) -> usize {
     }
 }
 
+/// [`scan_references`] without the keywords the grammar reads as keywords
+/// ([`crate::query::expr_items::is_grammar_keyword`]): the chains that can name a
+/// member. The `ORDER` of `WITHIN GROUP (ORDER BY x)` or the `WHEN` of a
+/// `CASE` is no reference to a fact or metric named `order` or `when`, so the
+/// FIND and INLINE primitives below scan with this, and agree.
+/// ([`scan_references`] itself keeps them: the lambda and keyword-position
+/// passes read them.)
+pub(crate) fn scan_member_references(expr: &str) -> Vec<IdentRef<'_>> {
+    scan_references(expr)
+        .into_iter()
+        .filter(|r| !crate::query::expr_items::is_grammar_keyword(expr, r))
+        .collect()
+}
+
 /// The set of normalized keys of every reference chain in `expr` (bare and
-/// qualified), skipping string / dollar-quoted literal content. The FIND
-/// building block: a name is referenced iff one of its acceptable keys is in
-/// this set.
+/// qualified) that can name a member ([`scan_member_references`]), skipping
+/// string / dollar-quoted literal content. The FIND building block: a name is
+/// referenced iff one of its acceptable keys is in this set.
 pub(crate) fn reference_keys(expr: &str) -> std::collections::HashSet<String> {
-    scan_references(expr).into_iter().map(|r| r.key()).collect()
+    scan_member_references(expr)
+        .into_iter()
+        .map(|r| r.key())
+        .collect()
 }
 
 /// Of `candidates`, those referenced in `expr`, in slice order (each once).
@@ -801,7 +818,7 @@ pub(crate) fn references_ref(expr: &str, name: &str, source_table: Option<&str>)
 /// [`crate::ident::normalize_ident_part`]): a bare `revenue` or a qualified
 /// `o.net_price`.
 pub(crate) fn inline_references(expr: &str, replacements: &HashMap<String, &str>) -> String {
-    splice_references(expr, scan_references(expr), replacements)
+    splice_references(expr, scan_member_references(expr), replacements)
 }
 
 /// [`inline_references`] for a predicate that may hold subqueries: a reference
@@ -811,7 +828,12 @@ pub(crate) fn inline_references_outside_subqueries(
     expr: &str,
     replacements: &HashMap<String, &str>,
 ) -> String {
-    splice_references(expr, scan_references_outside_subqueries(expr), replacements)
+    let spans = subquery_spans(expr);
+    let refs = scan_member_references(expr)
+        .into_iter()
+        .filter(|r| !spans.iter().any(|&(s, e)| r.start >= s && r.end <= e))
+        .collect();
+    splice_references(expr, refs, replacements)
 }
 
 pub(crate) fn splice_references(
@@ -1373,7 +1395,8 @@ mod tests {
     fn a_field_or_named_argument_is_not_a_reference() {
         let cases = [
             ("struct_pack(amt := o.x).amt", vec!["o.x"]),
-            ("f(amt => 1) + (s).amt", vec!["1", "s"]),
+            // `1` is a number, which names no member (`scan_member_references`).
+            ("f(amt => 1) + (s).amt", vec!["s"]),
         ];
         let wrong: Vec<String> = cases
             .iter()

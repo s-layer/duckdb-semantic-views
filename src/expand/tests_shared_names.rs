@@ -1028,3 +1028,96 @@ fn a_lambda_parameter_of_a_shared_name_is_the_lambdas_own() {
         rows(&["a!|3"])
     );
 }
+
+// --- A shared member named after a keyword (`order`). ---------------------
+//
+// A text that is only a name (a request item, a name list) names a member
+// even when the name is a keyword: the keyword rule of member expressions
+// (`member_expression_references`) applies inside an expression only.
+
+/// [`def`] with a dimension `order` on both tables.
+fn def_with_a_keyword_shared_name() -> SemanticViewDefinition {
+    def()
+        .with_dimension("order", "o_id", Some("o"))
+        .with_dimension("order", "c_id", Some("c"))
+}
+
+/// As [`assert_ambiguous`], for `order`, which the message quotes as the
+/// keyword it is: `c."order" or o."order"`.
+fn assert_order_ambiguous(result: Result<Vec<String>, String>) {
+    match result {
+        Err(e) => assert!(
+            e.contains("'order', which is a member of more than one table")
+                && e.contains(r#"c."order" or o."order""#),
+            "expected 'order' to be ambiguous, got: {e}"
+        ),
+        Ok(rows) => panic!("expected 'order' to be ambiguous, got rows {rows:?}"),
+    }
+}
+
+#[test]
+fn a_bare_keyword_named_shared_dimension_is_ambiguous() {
+    assert_order_ambiguous(outcome_of(
+        &def_with_a_keyword_shared_name(),
+        &["order"],
+        &["o.cnt"],
+        None,
+    ));
+}
+
+#[test]
+fn a_bare_keyword_named_shared_dimension_item_is_ambiguous() {
+    assert_order_ambiguous(items_outcome(
+        &def_with_a_keyword_shared_name(),
+        &["order"],
+        &["o.cnt"],
+    ));
+}
+
+#[test]
+fn a_keyword_named_shared_dimension_named_with_its_table_answers() {
+    assert_eq!(
+        outcome_of(
+            &def_with_a_keyword_shared_name(),
+            &["o.order"],
+            &["o.cnt"],
+            None
+        ),
+        rows(&["10|1", "11|1", "12|1"])
+    );
+}
+
+#[test]
+fn non_additive_by_a_keyword_named_shared_dimension_is_lowered() {
+    let mut def = def_with_a_keyword_shared_name().with_metric("bal", "SUM(amount)", Some("o"));
+    def.metrics.last_mut().unwrap().non_additive_by = vec![crate::model::NonAdditiveDim {
+        dimension: "order".to_string(),
+        ..Default::default()
+    }];
+    let lowered = lower_shared_names(&def).unwrap();
+    let bal = lowered.metrics.iter().find(|m| m.name == "bal").unwrap();
+    assert_eq!(bal.non_additive_by[0].dimension, "\"o.order\"");
+}
+
+#[test]
+fn a_materialization_naming_a_keyword_shared_name_bare_is_refused() {
+    let def =
+        def_with_a_keyword_shared_name().with_materialization("m", "agg", &["order"], &["o.cnt"]);
+    let err = ambiguous(lower_shared_names(&def));
+    assert_eq!(err.context.as_deref(), Some("materialization 'm'"));
+}
+
+/// Inside an expression the keyword is still a keyword: a metric with
+/// `WITHIN GROUP (ORDER BY ...)` beside the shared `order` reads no member.
+#[test]
+fn a_keyword_in_an_expression_beside_a_keyword_shared_name_is_left_alone() {
+    let def = def_with_a_keyword_shared_name().with_metric(
+        "p50",
+        "PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY amount)",
+        Some("o"),
+    );
+    assert_eq!(
+        outcome_of(&def, &["o.region"], &["o.p50"], None),
+        rows(&["EU|50", "US|70"])
+    );
+}

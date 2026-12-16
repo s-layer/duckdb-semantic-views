@@ -1,0 +1,240 @@
+# A member named after a SQL keyword, end to end.
+#
+# DuckDB takes a keyword as a member name in the DDL (`o.order AS o.id`), and
+# dbt-s-layer's fixture has one (`orders.order`). Since 0.22.0 a member
+# expression reads its table's dimensions by name (TECH-DEBT #116), and the
+# scan that finds those names also reported keywords the expression's grammar
+# reads as keywords: with a dimension `order` on the table, the `ORDER` of
+# `WITHIN GROUP (ORDER BY o.amount)` was spliced to the dimension's
+# expression and the metric failed at CREATE with "syntax error at or near
+# "("". Each view below holds dimensions named after the keywords its metric
+# or dimension expressions use, and checks the numbers.
+#
+# Facts named after keywords broke the same way through fact inlining, and
+# have since before 0.19.0; they are checked after the dimensions, then an
+# LOD fact. TECH-DEBT #93 records the keyword rule of the member scans.
+#
+# Each case was confirmed red individually against v0.22.1 (the runner stops
+# a file at its first failing statement, so the set was checked one view per
+# run against the registry build). The first four dimension views pass
+# against v0.19.0, before the dimension-reference scan existed; the next two
+# use what 0.22.0 added (a dimension read by name, a name on two tables).
+# The fact views fail on v0.19.0 too.
+
+require semantic_views
+
+statement ok
+CREATE TABLE kw_orders (id INTEGER, amount INTEGER, status VARCHAR);
+
+statement ok
+INSERT INTO kw_orders VALUES (1, 10, 'paid'), (2, 20, 'open'), (3, 30, 'paid'), (4, 40, NULL);
+
+# ============================================================
+# WITHIN GROUP (ORDER BY ...) beside dimensions `order`, `by`, `within`
+# (the dbt-s-layer case).
+# ============================================================
+
+statement ok
+CREATE SEMANTIC VIEW kw_within AS
+TABLES (o AS kw_orders PRIMARY KEY (id))
+DIMENSIONS (o.order AS o.id, o.by AS o.status, o.within AS o.amount)
+METRICS (o.p50 AS PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY o.amount))
+
+query I
+SELECT * FROM semantic_view('kw_within', metrics := ['p50'])
+----
+20
+
+# The keyword-named dimensions still answer, and group the metric.
+query II
+SELECT * FROM semantic_view('kw_within', dimensions := ['order'], metrics := ['p50']) ORDER BY 1
+----
+1	10
+2	20
+3	30
+4	40
+
+# ============================================================
+# FILTER (WHERE ... IS NOT NULL AND ... BETWEEN ...) beside dimensions
+# `where`, `is`, `not`, `null`, `and`, `between`.
+# ============================================================
+
+statement ok
+CREATE SEMANTIC VIEW kw_filter AS
+TABLES (o AS kw_orders PRIMARY KEY (id))
+DIMENSIONS (o.where AS o.id, o.is AS o.id, o.not AS o.id, o.null AS o.id, o.and AS o.id, o.between AS o.id)
+METRICS (o.n AS COUNT(*) FILTER (WHERE o.status IS NOT NULL AND o.amount BETWEEN 15 AND 35))
+
+query I
+SELECT * FROM semantic_view('kw_filter', metrics := ['n'])
+----
+2
+
+# ============================================================
+# CASE WHEN ... THEN ... ELSE ... END beside dimensions named after each
+# word, in a metric and in a dimension.
+# ============================================================
+
+statement ok
+CREATE SEMANTIC VIEW kw_case AS
+TABLES (o AS kw_orders PRIMARY KEY (id))
+DIMENSIONS (
+  o.case AS o.id, o.when AS o.id, o.then AS o.id, o.else AS o.id, o.end AS o.id,
+  o.paid AS CASE WHEN o.status = 'paid' THEN 'yes' ELSE 'no' END
+)
+METRICS (o.paid_total AS SUM(CASE WHEN o.status = 'paid' THEN o.amount ELSE 0 END))
+
+query I
+SELECT * FROM semantic_view('kw_case', metrics := ['paid_total'])
+----
+40
+
+query TI
+SELECT * FROM semantic_view('kw_case', dimensions := ['paid'], metrics := ['paid_total']) ORDER BY 1
+----
+no	0
+yes	40
+
+# ============================================================
+# ORDER BY ... DESC NULLS LAST and DISTINCT beside dimensions `desc`,
+# `asc`, `nulls`, `last`, `first`, `distinct`.
+# ============================================================
+
+statement ok
+CREATE SEMANTIC VIEW kw_order AS
+TABLES (o AS kw_orders PRIMARY KEY (id))
+DIMENSIONS (o.asc AS o.id, o.desc AS o.id, o.nulls AS o.id, o.last AS o.id, o.first AS o.id, o.distinct AS o.id)
+METRICS (
+  o.statuses AS string_agg(o.status, ',' ORDER BY o.amount DESC NULLS LAST),
+  o.kinds AS COUNT(DISTINCT o.status)
+)
+
+query TI
+SELECT * FROM semantic_view('kw_order', metrics := ['statuses', 'kinds'])
+----
+paid,open,paid	2
+
+# ============================================================
+# A keyword-named dimension written as a name (quoted) is still read as the
+# dimension, so the fix does not stop real references.
+# ============================================================
+
+statement ok
+CREATE SEMANTIC VIEW kw_quoted AS
+TABLES (o AS kw_orders PRIMARY KEY (id))
+DIMENSIONS (o.order AS o.id * 100, o.next_order AS "order" + 1)
+METRICS (o.total AS SUM(o.amount))
+
+query II
+SELECT * FROM semantic_view('kw_quoted', dimensions := ['next_order'], metrics := ['total']) ORDER BY 1
+----
+101	10
+201	20
+301	30
+401	40
+
+# ============================================================
+# The same with a keyword-named dimension on two tables (a shared name,
+# which a bare reference would make ambiguous).
+# ============================================================
+
+statement ok
+CREATE TABLE kw_customers (id INTEGER, region VARCHAR);
+
+statement ok
+CREATE TABLE kw_sales (id INTEGER, customer_id INTEGER, amount INTEGER);
+
+statement ok
+INSERT INTO kw_customers VALUES (1, 'EU'), (2, 'US');
+
+statement ok
+INSERT INTO kw_sales VALUES (1, 1, 10), (2, 1, 20), (3, 2, 30);
+
+statement ok
+CREATE SEMANTIC VIEW kw_shared AS
+TABLES (s AS kw_sales PRIMARY KEY (id), c AS kw_customers PRIMARY KEY (id))
+RELATIONSHIPS (s_to_c AS s (customer_id) REFERENCES c (id))
+DIMENSIONS (s.order AS s.id, c.order AS c.id, c.region AS c.region)
+METRICS (s.p50 AS PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY s.amount))
+
+query TI
+SELECT * FROM semantic_view('kw_shared', dimensions := ['region'], metrics := ['p50']) ORDER BY 1
+----
+EU	10
+US	30
+
+# ============================================================
+# Facts named after keywords: the same splice, through fact inlining, broke
+# these since before 0.19.0. A fact `order` beside WITHIN GROUP (ORDER BY),
+# facts beside CASE and FILTER (WHERE ... IS NOT NULL), and a fact on
+# another table that a keyword must not make the query join.
+# ============================================================
+
+statement ok
+CREATE SEMANTIC VIEW kw_fact_within AS
+TABLES (o AS kw_orders PRIMARY KEY (id))
+FACTS (o.order AS o.id, o.by AS o.amount)
+DIMENSIONS (o.status AS o.status)
+METRICS (o.p50 AS PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY o.amount))
+
+query I
+SELECT * FROM semantic_view('kw_fact_within', metrics := ['p50'])
+----
+20
+
+statement ok
+CREATE SEMANTIC VIEW kw_fact_case AS
+TABLES (o AS kw_orders PRIMARY KEY (id))
+FACTS (o.when AS o.id, o.then AS o.id, o.end AS o.id, o.where AS o.id, o.is AS o.id, o.not AS o.id, o.null AS o.id)
+DIMENSIONS (o.status AS o.status)
+METRICS (
+  o.paid_total AS SUM(CASE WHEN o.status = 'paid' THEN o.amount ELSE 0 END),
+  o.n AS COUNT(*) FILTER (WHERE o.status IS NOT NULL)
+)
+
+query II
+SELECT * FROM semantic_view('kw_fact_case', metrics := ['paid_total', 'n'])
+----
+40	3
+
+# `c.order` is a fact of the customers: the sales metric's ORDER BY is no
+# reference to it, while `c."order"`, written as a name, reads it.
+statement ok
+CREATE SEMANTIC VIEW kw_fact_other AS
+TABLES (s AS kw_sales PRIMARY KEY (id), c AS kw_customers PRIMARY KEY (id))
+RELATIONSHIPS (s_to_c AS s (customer_id) REFERENCES c (id))
+FACTS (c.order AS c.id * 10)
+DIMENSIONS (c.region AS c.region)
+METRICS (
+  s.p50 AS PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY s.amount),
+  c.order_total AS SUM(c."order")
+)
+
+query TII
+SELECT * FROM semantic_view('kw_fact_other', dimensions := ['region'], metrics := ['p50', 'order_total']) ORDER BY 1
+----
+EU	10	10
+US	30	20
+
+# ============================================================
+# An LOD fact whose aggregate is WITHIN GROUP (ORDER BY ...), beside a
+# dimension named `order`: the LOD body is spliced member by member, and
+# the keyword must stay a keyword there too.
+# ============================================================
+
+statement ok
+CREATE SEMANTIC VIEW kw_lod AS
+TABLES (c AS kw_customers PRIMARY KEY (id), s AS kw_sales PRIMARY KEY (id))
+RELATIONSHIPS (s_to_c AS s (customer_id) REFERENCES c (id))
+FACTS (
+  s.amt AS s.amount,
+  p50_c AS PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY s.amt) FIXED DIMENSIONS (c.customer)
+)
+DIMENSIONS (c.region AS c.region, c.customer AS c.id, s.order AS s.id)
+METRICS (m AS AVG(p50_c))
+
+query TR
+SELECT * FROM semantic_view('kw_lod', dimensions := ['region'], metrics := ['m']) ORDER BY 1
+----
+EU	10.0
+US	30.0

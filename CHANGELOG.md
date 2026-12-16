@@ -9,7 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_No unreleased changes yet._
+### Fixed
+
+- A dimension named after a SQL keyword, such as `order`, `by`, `where`, `when` or `desc`, no longer breaks the other members of its table. Since 0.22.0 a member reads its table's dimensions by name, and that read also took the keyword where the expression's grammar uses it: with a dimension `o.order` on the table, the `ORDER` of `PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY o.amount)` was replaced by the dimension's expression, so `CREATE SEMANTIC VIEW` failed with `syntax error at or near "("`. The same happened to `CASE WHEN ... THEN ... END`, `FILTER (WHERE ...)`, `IS NOT NULL`, `AND`, `DISTINCT` and `ORDER BY ... DESC NULLS LAST`. A keyword-named dimension written as a name, `"order"`, is still read as the dimension.
+- A fact named after a SQL keyword no longer breaks the metrics and facts beside it. The `ORDER` of `WITHIN GROUP (ORDER BY ...)`, the words of a `CASE` and the other keywords above were inlined as the fact, so `CREATE SEMANTIC VIEW` failed with a parser error. This dates from before 0.19.0. A fact named after a keyword is still read where it is written as a name, `"order"` or `o."order"`.
 
 ## [0.22.1] - 2026-12-11
 

@@ -1325,16 +1325,27 @@ fn follows_an_operand(text: &str, at: usize) -> bool {
 
 /// The names a member expression `text` (comments blanked) reads from its
 /// view: [`scan_references`] without a name inside a subquery, which is the
-/// subquery's own column, or one a lambda binds. Every pass that reads which
-/// members an expression or a query's text names (`graph::dim_refs`,
-/// `expand::shared_names`, also for query items and `WHERE`) scans with this,
-/// so they agree.
+/// subquery's own column, one a lambda binds, or a keyword the grammar reads
+/// as one ([`is_grammar_keyword`]: the `ORDER BY` of `WITHIN GROUP (ORDER BY
+/// x)`, the `WHEN` of a `CASE`). Every pass that reads which members an
+/// expression or a query's text names (`graph::dim_refs`,
+/// `expand::shared_names`, also for query items, name lists and `WHERE`)
+/// scans with this, so they agree.
 pub(crate) fn member_expression_references(text: &str) -> Vec<IdentRef<'_>> {
     let lambdas = lambda_scopes(text);
     crate::expr_tokens::scan_references_outside_subqueries(text)
         .into_iter()
-        .filter(|r| !is_local_name(text, r, &lambdas))
+        .filter(|r| !is_local_name(text, r, &lambdas) && !is_grammar_keyword(text, r))
         .collect()
+}
+
+/// Whether `r`, a name in `text` (which has no comments), is a keyword the
+/// grammar reads as one ([`is_not_a_column`]), and so no member, even one
+/// named `order` or `when`. A text that is that one name and nothing else (a
+/// request item `order`, a `NON ADDITIVE BY (order)` entry) is no
+/// expression: it names a member, as a name list does.
+pub(crate) fn is_grammar_keyword(text: &str, r: &IdentRef<'_>) -> bool {
+    text.trim() != r.raw && is_not_a_column(text, r)
 }
 
 /// Whether `r`, a name in `text` (which has no comments), is a name of the
@@ -1346,10 +1357,11 @@ pub(crate) fn is_local_name(text: &str, r: &IdentRef<'_>, lambdas: &[LambdaScope
     word_before(text, r.start).eq_ignore_ascii_case("collate") || is_lambda_param(r, lambdas)
 }
 
-/// Whether `r`, a name in `text` that is no member of the view and no local
-/// name ([`is_local_name`]), is not a column reference: a number, or a keyword
-/// or another word of the expression grammar where the grammar reads it as
-/// one.
+/// Whether `r`, a name in `text` that is no local name ([`is_local_name`]),
+/// is not a column reference: a number, or a keyword or another word of the
+/// expression grammar where the grammar reads it as one. Run before the
+/// member lookup ([`is_grammar_keyword`]) too, as a keyword there is no
+/// member either.
 pub(crate) fn is_not_a_column(text: &str, r: &IdentRef<'_>) -> bool {
     if r.raw.as_bytes()[0].is_ascii_digit() {
         // `#3` is the third column of the query's tables.

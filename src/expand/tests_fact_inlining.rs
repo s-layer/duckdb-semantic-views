@@ -309,3 +309,152 @@ fn expand_multi_level_facts() {
         "Multi-level fact chain must resolve correctly: {sql}"
     );
 }
+
+/// Expressions that use a keyword where the grammar reads one, and the
+/// keywords each uses.
+const KEYWORD_GRAMMAR: &[(&str, &str)] = &[
+    (
+        "order",
+        "PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY amount)",
+    ),
+    ("by", "PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY amount)"),
+    (
+        "within",
+        "PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY amount)",
+    ),
+    ("where", "SUM(amount) FILTER (WHERE status = 'paid')"),
+    (
+        "case",
+        "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)",
+    ),
+    (
+        "when",
+        "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)",
+    ),
+    (
+        "then",
+        "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)",
+    ),
+    (
+        "else",
+        "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)",
+    ),
+    (
+        "end",
+        "SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END)",
+    ),
+    ("asc", "string_agg(status, ',' ORDER BY amount ASC)"),
+    ("desc", "string_agg(status, ',' ORDER BY amount DESC)"),
+    (
+        "nulls",
+        "string_agg(status, ',' ORDER BY amount NULLS LAST)",
+    ),
+    ("last", "string_agg(status, ',' ORDER BY amount NULLS LAST)"),
+    (
+        "first",
+        "string_agg(status, ',' ORDER BY amount NULLS FIRST)",
+    ),
+    ("is", "COUNT(*) FILTER (WHERE status IS NOT NULL)"),
+    ("not", "COUNT(*) FILTER (WHERE status IS NOT NULL)"),
+    ("null", "COUNT(*) FILTER (WHERE status IS NOT NULL)"),
+    (
+        "and",
+        "COUNT(*) FILTER (WHERE status = 'paid' AND amount > 1)",
+    ),
+    (
+        "or",
+        "COUNT(*) FILTER (WHERE status = 'paid' OR amount > 1)",
+    ),
+    ("distinct", "COUNT(DISTINCT status)"),
+    ("between", "COUNT(*) FILTER (WHERE amount BETWEEN 1 AND 2)"),
+];
+
+fn keyword_fact(name: &str, table: &str) -> Fact {
+    Fact {
+        name: name.to_string(),
+        expr: format!("{table}.order_id"),
+        source_table: Some(table.to_string()),
+        ..Default::default()
+    }
+}
+
+/// The grammar cases above, and every keyword `DuckDB` refuses as a bare name
+/// (in both cases) written bare between two operands.
+fn keyword_cases() -> Vec<(String, String)> {
+    KEYWORD_GRAMMAR
+        .iter()
+        .map(|&(kw, expr)| (kw.to_string(), expr.to_string()))
+        .chain(
+            crate::ident::KEYWORDS_REFUSED_AS_NAMES
+                .iter()
+                .flat_map(|&kw| [kw.to_string(), kw.to_ascii_uppercase()])
+                .map(|written| {
+                    (
+                        written.to_ascii_lowercase(),
+                        format!("SUM(amount) FILTER (WHERE amount > 0 {written} amount > 1)"),
+                    )
+                }),
+        )
+        .collect()
+}
+
+/// A fact named after a keyword (`order`) is not inlined where the
+/// expression's grammar reads the keyword: the `ORDER` of `WITHIN GROUP
+/// (ORDER BY amount)` stays `ORDER`. Inlining it there broke the metric at
+/// CREATE with a parser error. Each case is collected, so a failure names
+/// every keyword still inlined.
+#[test]
+fn a_keyword_named_fact_is_not_inlined_where_the_grammar_reads_the_keyword() {
+    let changed: Vec<String> = keyword_cases()
+        .into_iter()
+        .filter_map(|(name, expr)| {
+            let facts = vec![keyword_fact(&name, "o")];
+            let topo = toposort_facts(&facts).unwrap();
+            let got = inline_facts(&expr, &facts, &topo);
+            (got != expr).then(|| format!("`{name}`: {expr} -> {got}"))
+        })
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "keywords inlined as facts:\n{}",
+        changed.join("\n")
+    );
+}
+
+/// Nor does a keyword in a metric's expression make the query reach the
+/// table of a fact named after it: a metric on `o` with `ORDER BY` does not
+/// join `c` for `c`'s fact `order`.
+#[test]
+fn a_keyword_does_not_reach_the_table_of_a_keyword_named_fact() {
+    let reached: Vec<String> = keyword_cases()
+        .into_iter()
+        .filter_map(|(name, expr)| {
+            let facts = vec![keyword_fact(&name, "c")];
+            let got = crate::expand::facts::collect_referenced_facts(&expr, &facts);
+            (!got.is_empty()).then(|| format!("`{name}`: {expr} reached {got:?}"))
+        })
+        .collect();
+    assert!(
+        reached.is_empty(),
+        "keywords read as facts:\n{}",
+        reached.join("\n")
+    );
+}
+
+/// The other side: a keyword-named fact written as a name, quoted, is still
+/// inlined, and a fact named after a word that is a keyword only in some
+/// places is inlined where it stands as a name.
+#[test]
+fn a_keyword_named_fact_written_as_a_name_is_inlined() {
+    for (name, expr, want) in [
+        ("order", r#"SUM("order")"#, "SUM((o.order_id))"),
+        ("order", r#"SUM(o."order")"#, "SUM((o.order_id))"),
+        ("year", "SUM(year)", "SUM((o.order_id))"),
+        ("within", "SUM(within)", "SUM((o.order_id))"),
+        ("last", "MAX(last)", "MAX((o.order_id))"),
+    ] {
+        let facts = vec![keyword_fact(name, "o")];
+        let topo = toposort_facts(&facts).unwrap();
+        assert_eq!(inline_facts(expr, &facts, &topo), want, "{name} in {expr}");
+    }
+}
