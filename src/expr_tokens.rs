@@ -828,10 +828,9 @@ pub(crate) fn inline_references_outside_subqueries(
     expr: &str,
     replacements: &HashMap<String, &str>,
 ) -> String {
-    let spans = subquery_spans(expr);
-    let refs = scan_member_references(expr)
+    let refs = scan_references_outside_subqueries(expr)
         .into_iter()
-        .filter(|r| !spans.iter().any(|&(s, e)| r.start >= s && r.end <= e))
+        .filter(|r| !crate::query::expr_items::is_grammar_keyword(expr, r))
         .collect();
     splice_references(expr, refs, replacements)
 }

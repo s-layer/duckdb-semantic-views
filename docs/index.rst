@@ -27,7 +27,19 @@ DuckDB Semantic Views
 
 A `Semantic Layer <https://www.databricks.com/blog/what-is-a-semantic-layer>`_ sits between your raw tables and the people querying them. Instead of everyone writing their own ``SUM(amount)`` and hoping they ``GROUP BY`` the same columns, you define each metric and dimension once, in one place. Analysts pick the ones they want; the system assembles the SQL.
 
-Snowflake and Databricks, along with dbt Cloud, Cube.dev and others, all ship semantic layers in different forms. Snowflake has `Semantic Views <https://docs.snowflake.com/en/user-guide/views-semantic/overview>`_ and Databricks has `Metric Views <https://docs.databricks.com/aws/en/uc-semantics/metric-views/>`_. Both expose the semantic layer as a SQL object: a view-like interface over metrics and dimensions that you can query in any combination. This extension brings the same idea to DuckDB, using DDL syntax modeled closely on Snowflake's ``CREATE SEMANTIC VIEW``. You query a view the ways Snowflake does: with the same ``SEMANTIC_VIEW(...)`` construct, or by name with an ordinary ``SELECT region, AGG(revenue) FROM ... GROUP BY region`` (see :ref:`howto-standard-sql`). The ``CREATE SEMANTIC VIEW`` clauses follow Snowflake's syntax, including :ref:`view variables <howto-variables>`, :ref:`tables defined by a query <howto-query-tables>`, :ref:`CREATE OR ALTER <howto-create-or-alter>`, :ref:`ASOF and range relationships <howto-asof-range>`, :ref:`many-to-many relationships <howto-many-to-many>`, :ref:`dimension references <howto-dimension-references>`, :ref:`member names shared by two tables <howto-shared-names>`, :ref:`window facts and dimensions <howto-window-members>` and :ref:`level-of-detail expressions <howto-lod>`; :ref:`explanation-snowflake` lists where behavior differs. A view can be moved to and from Snowflake, dbt and other tools as an `Apache Ossie <https://github.com/apache/ossie>`_ document (see :ref:`howto-ossie-export` and :ref:`howto-ossie-import`).
+Snowflake and Databricks, along with dbt Cloud, Cube.dev and others, all ship semantic layers in different forms. Snowflake has `Semantic Views <https://docs.snowflake.com/en/user-guide/views-semantic/overview>`_ and Databricks has `Metric Views <https://docs.databricks.com/aws/en/uc-semantics/metric-views/>`_. Both expose the semantic layer as a SQL object: a view-like interface over metrics and dimensions that you can query in any combination.
+
+This extension brings the same idea to DuckDB. You declare a view's tables, relationships, dimensions and metrics once with ``CREATE SEMANTIC VIEW``, then query any combination of them. The extension writes the joins and the ``GROUP BY``, joining only the tables a query needs, and DuckDB runs the result.
+
+Features
+========
+
+- **Snowflake's syntax and semantics.** The DDL, the ``SEMANTIC_VIEW(...)`` query construct and the ``SHOW`` and ``DESCRIBE`` commands follow Snowflake's. :ref:`explanation-snowflake` lists where they differ.
+- **Two ways to query.** Pick dimensions and metrics with ``SEMANTIC_VIEW(...)``, or query the view by name with an ordinary ``SELECT region, AGG(revenue) ... GROUP BY region`` (:ref:`howto-group-querying`).
+- **Multi-table models.** Relate tables by key, by date (ASOF and range) or many-to-many, with checks that stop a join from counting a row twice (:ref:`howto-group-tables`).
+- **More than simple aggregates.** Reusable facts, metrics built from other metrics, snapshot balances, window functions and values computed at another grain than the query's (:ref:`howto-group-members`, :ref:`howto-group-advanced-metrics`).
+- **Any data DuckDB can read.** Tables, Parquet and CSV files, Iceberg, DuckLake and other databases (:ref:`howto-data-sources`).
+- **Managing and sharing views.** Redeploy a view with ``CREATE OR ALTER``, route queries to pre-aggregated tables, save a view as YAML, or move it to and from Snowflake, dbt and other tools as an `Apache Ossie <https://github.com/apache/ossie>`_ document (:ref:`howto-group-managing`).
 
 .. grid:: 1 2 3 3
    :gutter: 3
@@ -70,8 +82,6 @@ Snowflake and Databricks, along with dbt Cloud, Cube.dev and others, all ship se
       :link-type: ref
 
       Feature-by-feature comparison with Snowflake's ``CREATE SEMANTIC VIEW``.
-
-If you are building a tool or an agent on top of the extension, every function it registers describes itself in DuckDB's ``duckdb_functions()`` listing, with its parameter names and an example call. :ref:`ref-functions` lists them and shows the query to run.
 
 .. toctree::
    :hidden:

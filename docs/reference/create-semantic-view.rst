@@ -899,6 +899,24 @@ A table's own expressions read a bare name as that table's member, so ``SUM(amou
 
    Before, every dimension, fact and metric name was unique in the view.
 
+.. _ref-create-keyword-member-names:
+
+**Members named after SQL keywords.** A member can take a SQL keyword as its name, such as ``order``, ``by`` or ``when``: ``o.order AS o.order_id``. Inside an expression, the bare word still means the keyword wherever SQL reads it as one, so the ``ORDER BY`` of ``PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY o.amount)`` and the ``WHEN`` of a ``CASE`` are left alone. To read the member in an expression, quote it: ``"order" + 1`` or ``o."order"``. A query item that is only the name, ``dimensions := ['order']``, names the member.
+
+.. code-block:: sql
+
+   DIMENSIONS (
+       o.order      AS o.order_id,
+       o.next_order AS "order" + 1     -- reads the dimension
+   )
+   METRICS (
+       o.p90 AS PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY o.amount)   -- ORDER BY is the keyword
+   )
+
+.. versionchanged:: 0.22.2
+
+   A dimension named after a keyword was read at the keyword in its table's other expressions in 0.22.0 and 0.22.1, and a fact in every earlier release, so ``CREATE`` failed with a parser error.
+
 .. _ref-create-window-members:
 
 **Window functions in facts and dimensions.** As in Snowflake, a fact or a dimension can hold a window function. Its value is computed over every row of its table, before the query's ``WHERE``:
