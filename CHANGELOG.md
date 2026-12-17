@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+_No unreleased changes yet._
+
+## [0.22.2] - 2026-12-17
+
 ### Fixed
 
 - A dimension named after a SQL keyword, such as `order`, `by`, `where`, `when` or `desc`, no longer breaks the other members of its table. Since 0.22.0 a member reads its table's dimensions by name, and that read also took the keyword where the expression's grammar uses it: with a dimension `o.order` on the table, the `ORDER` of `PERCENTILE_DISC(0.9) WITHIN GROUP (ORDER BY o.amount)` was replaced by the dimension's expression, so `CREATE SEMANTIC VIEW` failed with `syntax error at or near "("`. The same happened to `CASE WHEN ... THEN ... END`, `FILTER (WHERE ...)`, `IS NOT NULL`, `AND`, `DISTINCT` and `ORDER BY ... DESC NULLS LAST`. A keyword-named dimension written as a name, `"order"`, is still read as the dimension.
@@ -1233,7 +1237,8 @@ Connection-lifecycle and ADBC fixes. Two downstream regressions reported against
 - `list_semantic_views()` and `describe_semantic_view()` introspection functions
 - Fuzz targets for FFI boundary testing
 
-[Unreleased]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.22.1...HEAD
+[Unreleased]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.22.2...HEAD
+[0.22.2]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.22.1...v0.22.2
 [0.22.1]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/s-layer/duckdb-semantic-views/compare/v0.20.0...v0.21.0
