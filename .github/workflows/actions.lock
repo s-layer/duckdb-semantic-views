@@ -8,7 +8,7 @@ workflows:
     '.github/workflows/CodeQuality.yml':
         - 'actions/checkout@v7.0.1'
         - 'embarkstudios/cargo-deny-action@v2.1.5'
-        - 'taiki-e/install-action@v2.90.16'
+        - 'taiki-e/install-action@v2.91.1'
     '.github/workflows/Docs.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/configure-pages@v6.0.0'
@@ -32,7 +32,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
-        - 'taiki-e/install-action@v2.90.16'
+        - 'taiki-e/install-action@v2.91.1'
     '.github/workflows/PatchRelease.yml':
         - 'actions/checkout@v7.0.1'
         - 'extractions/setup-just@v4.0.0'
@@ -127,8 +127,8 @@ dependencies:
         repo_id: 258510356
         uses:
             - 'extractions/setup-crate@0551596312d4008a6dfbc4d3c38fa20eaef46d2d'
-    'taiki-e/install-action@v2.90.16':
-        ref: 'v2.90.16'
-        commit: 'sha1-ba5e746c23a7afe3397118297613968c6e2d46e6'
+    'taiki-e/install-action@v2.91.1':
+        ref: 'v2.91.1'
+        commit: 'sha1-062d82859d20a0f57c83c675991076a8024f2d02'
         owner_id: 43724913
         repo_id: 442947557
