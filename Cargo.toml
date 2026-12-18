@@ -73,7 +73,7 @@ walkdir = "3"
 # against Apache Ossie's own JSON Schemas in tests/data/ossie/. Default
 # features off: they fetch remote `$ref`s over HTTP, which the vendored
 # schemas do not use.
-jsonschema = { version = "0.65", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 
 [dev-dependencies.cargo-husky]
 version = "1"
